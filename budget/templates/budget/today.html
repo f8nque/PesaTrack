@@ -108,7 +108,7 @@
         <div class="w-24">Date</div>
         <div class="w-28 text-right">Amount</div>
         <div class="w-24 text-center">Status</div>
-        <div class="w-60 text-right">Actions</div>
+        <div class="w-80 text-right">Actions</div>
       </div>
 
       {% for tx in transactions %}
@@ -151,7 +151,7 @@
             </span>
           </div>
 
-          <div class="sm:col-span-2 lg:col-span-1 lg:w-60 flex items-center justify-end gap-1.5">
+          <div class="sm:col-span-2 lg:col-span-1 lg:w-80 flex flex-wrap items-center justify-end gap-1.5">
             {% if tx.is_fee  or tx.parent_kind == 'adjustment'%}
               <span class="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35 whitespace-nowrap">
                 {% if tx.parent_kind == 'transfer' %}
@@ -170,6 +170,22 @@
                 Transactions
               </a>
             {% else %}
+              {% if tx.is_active and tx.parent_kind == 'expense' and not tx.debt_id %}
+                <button
+                  type="button"
+                  class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer transition-colors"
+                  data-tx-id="{{ tx.id }}"
+                  data-tx-cat-name="{{ tx.category_name }}"
+                  data-tx-account-name="{{ tx.account_name }}"
+                  data-tx-account-balance="{{ tx.account_balance_str }}"
+                  data-tx-amount="{{ tx.amount }}"
+                  data-tx-next="{% url 'today' %}"
+                  onclick="openAddChargeModal(this)"
+                >
+                  + Charge
+                </button>
+              {% endif %}
+
               <button
                 type="button"
                 class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer transition-colors"
@@ -251,7 +267,7 @@
         <div class="relative flex flex-col gap-1.5" id="today-cat-picker">
           <label class="flex items-center justify-between w-full text-sm font-medium text-slate-600 dark:text-slate-400">
             <span>Spent Category</span>
-            <span id="dup-warn-badge" class="hidden rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[0.72rem] font-semibold text-red-500 dark:text-red-400 whitespace-nowrap">Already recorded for date</span>
+            <span id="dup-warn-badge" class="hidden rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[0.72rem] font-semibold text-red-500 dark:text-red-400 whitespace-nowrap">Already recorded for date &amp; account</span>
           </label>
 
           <div
@@ -317,7 +333,7 @@
           </div>
 
           <span class="text-xs text-slate-400 dark:text-slate-500">
-            Select or search the granular spent category (e.g. supermarket, MEAT, milk). Duplicate entries for the same category on this date are restricted.
+            Select or search the granular spent category (e.g. supermarket, MEAT, milk). Duplicate entries for the same category, date, and account are restricted.
           </span>
         </div>
 
@@ -346,6 +362,9 @@
       </form>
     </div>
   </div>
+
+  {% url 'today' as today_url %}
+  {% include "budget/_add_charge_modal.html" with next_url=today_url %}
 </div>
 {% endblock %}
 
@@ -378,25 +397,29 @@
   var dupWarnBadge = document.getElementById('dup-warn-badge');
   var catTrigger = document.getElementById('cat-picker-trigger');
 
-  function isCatRecordedOnDate(catId, dStr) {
+  function isCatRecorded(catId, dStr, acctId) {
     if (!catId || !dStr) return false;
     var rows = recordedMap[dStr] || [];
     return rows.some(function (r) {
       if (currentEditingTxId && Number(r.tx_id) === Number(currentEditingTxId)) return false;
-      return Number(r.cat_id) === Number(catId);
+      if (Number(r.cat_id) !== Number(catId)) return false;
+      if (!acctId) return !r.account_id;
+      return Number(r.account_id) === Number(acctId);
     });
   }
 
   function refreshDuplicateStates() {
     var dStr = dateInput.value || todayIso;
+    var acctId = acctSelect ? acctSelect.value : '';
     var selectedId = catInput.value;
-    var selectedDup = isCatRecordedOnDate(selectedId, dStr);
+    var isActiveChecked = !currentEditingTxId || !spendIsActiveEl || spendIsActiveEl.checked;
+    var selectedDup = isActiveChecked && isCatRecorded(selectedId, dStr, acctId);
     dupWarnBadge.classList.toggle('hidden', !selectedDup);
     catTrigger.classList.toggle('has-error', selectedDup);
 
     document.querySelectorAll('#cat-options-list .cat-option').forEach(function (opt) {
       var cid = opt.getAttribute('data-cat-id');
-      var isDup = isCatRecordedOnDate(cid, dStr);
+      var isDup = isCatRecorded(cid, dStr, acctId);
       opt.classList.toggle('is-disabled', isDup);
       opt.classList.toggle('is-selected', String(cid) === String(selectedId));
       var badge = opt.querySelector('.dup-item-badge');
@@ -536,9 +559,19 @@
     validateSpendAmount();
   }
 
-  if (acctSelect) acctSelect.addEventListener('change', syncSpendLimit);
+  if (acctSelect) {
+    acctSelect.addEventListener('change', function () {
+      syncSpendLimit();
+      refreshDuplicateStates();
+    });
+  }
   if (spendAmountInput) spendAmountInput.addEventListener('input', validateSpendAmount);
-  if (spendIsActiveEl) spendIsActiveEl.addEventListener('change', syncSpendLimit);
+  if (spendIsActiveEl) {
+    spendIsActiveEl.addEventListener('change', function () {
+      syncSpendLimit();
+      refreshDuplicateStates();
+    });
+  }
 
   window.openAddSpend = function () {
     currentEditingTxId = null;
@@ -563,12 +596,13 @@
     document.getElementById('spend-active-row').classList.add('hidden');
     document.getElementById('spend-is-active').checked = true;
 
-    // Pre-select first unrecorded category for today
+    // Pre-select first unrecorded category for today and selected account
+    var curAcctId = acctSelect ? acctSelect.value : '';
     var firstAvailable = '';
     var opts = document.querySelectorAll('#cat-options-list .cat-option');
     for (var i = 0; i < opts.length; i++) {
       var cid = opts[i].getAttribute('data-cat-id');
-      if (cid && !isCatRecordedOnDate(cid, todayIso)) {
+      if (cid && !isCatRecorded(cid, todayIso, curAcctId)) {
         firstAvailable = cid;
         break;
       }

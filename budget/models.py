@@ -281,9 +281,9 @@ class Transaction(models.Model):
         ordering = ('-transaction_date', '-id')
         constraints = [
             models.UniqueConstraint(
-                fields=['user', 'transaction_date', 'spent_category'],
+                fields=['user', 'transaction_date', 'spent_category', 'account'],
                 condition=models.Q(is_active=True, spent_category__isnull=False),
-                name='unique_active_transaction_per_category_date'
+                name='unique_active_transaction_per_category_date_account'
             )
         ]
 

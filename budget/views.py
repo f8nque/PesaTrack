@@ -189,12 +189,16 @@ def today_view(request):
     )
     for a in active_accounts:
         a.balance_str = f"{Decimal(a.balance or 0):.2f}"
+    acct_bal_map = {a.id: a.balance_str for a in active_accounts}
     funded_accounts = [a for a in active_accounts if Decimal(a.balance or 0) > 0]
     default_account = next((a for a in funded_accounts if a.is_default), funded_accounts[0] if funded_accounts else None)
 
     all_spend_entries = []
     for tx in all_today_txs:
         acct_name = tx.account.name if tx.account else ''
+        if tx.account_id and tx.account_id not in acct_bal_map:
+            acct_bal_map[tx.account_id] = f"{Decimal(tx.account.balance or 0):.2f}"
+        acct_bal_str = acct_bal_map.get(tx.account_id, '0.00')
         if tx.kind == 'expense' or tx.kind == 'adjustment':
             cat_name = tx.spent_category.name if tx.spent_category else 'Uncategorised'
             adjustment_cat_name = tx.budget_category if tx.kind == 'adjustment' else cat_name
@@ -211,6 +215,7 @@ def today_view(request):
                 'raw_description': tx.description,
                 'account_id': tx.account_id,
                 'account_name': acct_name,
+                'account_balance_str': acct_bal_str,
                 'adjustment_account_name': adjustment_cat_name,
                 'subtitle_extra': '',
                 'spent_category_id': tx.spent_category_id,
@@ -219,6 +224,7 @@ def today_view(request):
                 'transaction_date': tx.transaction_date,
                 'amount': tx.amount,
                 'is_active': tx.is_active,
+                'debt_id': tx.debt_id,
             })
 
         if tx.fee and tx.fee > 0:
@@ -282,18 +288,19 @@ def today_view(request):
         Decimal('0')
     )
 
-    # Map active recorded categories by date so modal JS can mark duplicates cleanly
+    # Map active recorded categories by date & account so modal JS can mark duplicates cleanly
     active_cat_dates = Transaction.objects.filter(
         user=request.user,
         is_active=True,
         spent_category__isnull=False,
-    ).values('id', 'spent_category_id', 'transaction_date')
+    ).values('id', 'spent_category_id', 'account_id', 'transaction_date')
     recorded_map = {}
     for row in active_cat_dates:
         d_str = row['transaction_date'].isoformat()
         recorded_map.setdefault(d_str, []).append({
             'tx_id': row['id'],
             'cat_id': row['spent_category_id'],
+            'account_id': row['account_id'],
         })
 
     accounts_meta = {
@@ -371,22 +378,18 @@ def today_save(request):
             messages.error(request, bal_err)
             return redirect('today')
 
-    # Enforce one active entry per category and date
+    # Enforce one active entry per category, date, and account
     if spent_category and is_active:
-        dup_qs = Transaction.objects.filter(
-            user=request.user,
-            transaction_date=tx_date,
-            spent_category=spent_category,
-            is_active=True,
+        existing = _find_duplicate_category_tx(
+            request.user, tx_date, spent_category, account,
+            exclude_pk=instance.pk if instance else None,
         )
-        if instance:
-            dup_qs = dup_qs.exclude(pk=instance.pk)
-        existing = dup_qs.first()
         if existing:
+            acct_label = account.name if account else 'No account'
             messages.error(
                 request,
-                f'An entry for category "{spent_category.name}" on {tx_date} already exists (TX-{existing.id}). '
-                'Only one entry per category and date is allowed.'
+                f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
+                f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
             )
             return redirect('today')
 
@@ -615,7 +618,13 @@ def transactions_view(request):
             transaction_date__year=y,
             transaction_date__month=m,
         )
-        .select_related('account', 'to_account', 'spent_category__budget_category__grouping')
+        .select_related(
+            'account',
+            'to_account',
+            'spent_category__budget_category__grouping',
+            'fee_budget_category__grouping',
+            'debt',
+        )
         .order_by('-transaction_date', '-id')
     )
     all_accounts = list(Account.objects.filter(user=request.user).exclude(kind='debtors').order_by('-is_default', 'name'))
@@ -632,14 +641,23 @@ def transactions_view(request):
         .order_by('grouping__priority', 'name')
     )
 
-    accounts_meta = {
-        a.id: {
+    accounts_meta = {}
+    for a in all_accounts:
+        bal = Decimal(a.balance or 0)
+        a.balance_str = f"{bal:.2f}"
+        accounts_meta[a.id] = {
+            'id': a.id,
             'name': a.name,
-            'balance': float(a.balance),
+            'balance': float(bal),
+            'balance_str': a.balance_str,
+            'display': f"{a.name} ({bal:,.2f})",
             'minimum_balance': float(a.minimum_balance),
+            'is_archived': a.is_archived,
         }
-        for a in active_accounts
-    }
+
+    for t in items:
+        meta = accounts_meta.get(t.account_id)
+        t.account_balance_str = meta['balance_str'] if meta else '0.00'
 
     ctx = {
         **_base_context('transactions'),
@@ -690,16 +708,13 @@ def transactions_add(request):
             return redirect('transactions')
     elif kind == 'expense' and cat_id:
         spent_category = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
-        if Transaction.objects.filter(
-            user=request.user,
-            transaction_date=tx_date,
-            spent_category=spent_category,
-            is_active=True,
-        ).exists():
+        existing = _find_duplicate_category_tx(request.user, tx_date, spent_category, account)
+        if existing:
+            acct_label = account.name if account else 'No account'
             messages.error(
                 request,
-                f'An entry for category "{spent_category.name}" on {tx_date} already exists. '
-                'Only one entry per category and date is allowed.'
+                f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
+                f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
             )
             return redirect('transactions')
 
@@ -738,6 +753,142 @@ def transactions_add(request):
 
 @login_required
 @require_POST
+def transactions_edit(request, pk):
+    tx = get_object_or_404(Transaction, pk=pk, user=request.user)
+    tx_date = _parse_date(request.POST.get('transaction_date'), default=tx.transaction_date)
+    description = (request.POST.get('description') or '').strip()[:200]
+    is_active = request.POST.get('is_active') == 'on'
+
+    try:
+        amount = _parse_decimal(request.POST.get('amount'), 'amount')
+        fee_raw = (request.POST.get('fee') or '').strip()
+        fee = _parse_decimal(fee_raw, 'fee', allow_zero=True) if fee_raw else Decimal('0')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return _safe_redirect(request, 'transactions')
+
+    if tx.kind == 'adjustment' or tx.debt_id:
+        kind = tx.kind
+    else:
+        kind = request.POST.get('kind', tx.kind)
+        if kind not in ('expense', 'income', 'transfer'):
+            kind = tx.kind
+
+    acct_id = (request.POST.get('account') or '').strip()
+    if acct_id:
+        account = get_object_or_404(Account, pk=acct_id, user=request.user)
+    else:
+        account = tx.account or resolve_default_account(request.user)
+
+    to_account = None
+    spent_category = None
+    fee_budget_category = None
+
+    if kind == 'transfer':
+        to_acct_id = (request.POST.get('to_account') or '').strip()
+        if not to_acct_id:
+            messages.error(request, 'Pick a destination account for the transfer.')
+            return _safe_redirect(request, 'transactions')
+        to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
+        if account and to_account.pk == account.pk:
+            messages.error(request, 'Pick two different accounts for a transfer.')
+            return _safe_redirect(request, 'transactions')
+    elif kind == 'income' or kind == 'adjustment':
+        fee = Decimal('0')
+    elif kind == 'expense':
+        cat_id = (request.POST.get('category') or '').strip()
+        if cat_id and not tx.debt_id:
+            spent_category = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+        if is_active and spent_category:
+            existing = _find_duplicate_category_tx(
+                request.user, tx_date, spent_category, account, exclude_pk=tx.pk
+            )
+            if existing:
+                acct_label = account.name if account else 'No account'
+                messages.error(
+                    request,
+                    f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
+                    f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
+                )
+                return _safe_redirect(request, 'transactions')
+
+    if kind in ('expense', 'transfer') and fee > 0:
+        fee_bcat_id = (request.POST.get('fee_budget_category') or '').strip()
+        if fee_bcat_id.isdigit():
+            fee_budget_category = get_object_or_404(BudgetCategory, pk=int(fee_bcat_id), user=request.user)
+
+    if is_active:
+        if tx.debt:
+            debt_err = _validate_debt_repayment_amount(tx.debt, amount, existing_tx=tx)
+            if debt_err:
+                messages.error(request, debt_err)
+                return _safe_redirect(request, 'transactions')
+        if kind in ('expense', 'transfer') or (kind == 'adjustment' and tx.adjustment_type == 'debit'):
+            bal_err = _validate_account_balance(account, amount + fee, existing_tx=tx)
+            if bal_err:
+                messages.error(request, bal_err)
+                return _safe_redirect(request, 'transactions')
+
+    tx.kind = kind
+    tx.account = account
+    tx.to_account = to_account
+    tx.spent_category = spent_category
+    tx.fee_budget_category = fee_budget_category
+    tx.amount = amount
+    tx.fee = fee
+    tx.transaction_date = tx_date
+    tx.description = description
+    tx.is_active = is_active
+    tx.save()
+    messages.success(request, f'TX-{tx.id} updated.')
+    return _safe_redirect(request, 'transactions')
+
+
+@login_required
+@require_POST
+def transactions_add_charge(request, pk):
+    tx = get_object_or_404(Transaction, pk=pk, user=request.user)
+    if tx.kind != 'expense':
+        messages.error(request, 'Additional charges can only be added to expense transactions.')
+        return _safe_redirect(request, 'today')
+    if not tx.is_active:
+        messages.error(request, f'Cannot add charge to deactivated TX-{tx.id}. Activate it first.')
+        return _safe_redirect(request, 'today')
+
+    try:
+        additional_amount = _parse_decimal(request.POST.get('amount'), 'additional charge')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return _safe_redirect(request, 'today')
+
+    if tx.debt:
+        debt_err = _validate_debt_repayment_amount(tx.debt, additional_amount)
+        if debt_err:
+            messages.error(request, debt_err)
+            return _safe_redirect(request, 'today')
+
+    bal_err = _validate_account_balance(tx.account, additional_amount)
+    if bal_err:
+        messages.error(request, bal_err)
+        return _safe_redirect(request, 'today')
+
+    tx.amount = Decimal(tx.amount or 0) + additional_amount
+    note = (request.POST.get('note') or '').strip()
+    if note:
+        combined = f'{tx.description}; {note}' if tx.description else note
+        tx.description = combined[:200]
+    tx.save(update_fields=['amount', 'description', 'updated_at'])
+
+    cat_label = tx.spent_category.name if tx.spent_category else 'Uncategorised'
+    messages.success(
+        request,
+        f'Added {additional_amount:,.2f} charge to {cat_label} (TX-{tx.id} new total: {tx.amount:,.2f}).'
+    )
+    return _safe_redirect(request, 'today')
+
+
+@login_required
+@require_POST
 def transactions_toggle(request, pk):
     tx = get_object_or_404(Transaction, pk=pk, user=request.user)
     if tx.is_active:
@@ -746,17 +897,15 @@ def transactions_toggle(request, pk):
         messages.success(request, f'TX-{tx.id} deactivated.')
     else:
         if tx.spent_category:
-            dup = Transaction.objects.filter(
-                user=request.user,
-                transaction_date=tx.transaction_date,
-                spent_category=tx.spent_category,
-                is_active=True,
-            ).exclude(pk=tx.pk).exists()
+            dup = _find_duplicate_category_tx(
+                request.user, tx.transaction_date, tx.spent_category, tx.account, exclude_pk=tx.pk
+            )
             if dup:
+                acct_label = tx.account.name if tx.account else 'No account'
                 messages.error(
                     request,
                     f'Cannot activate: an active transaction for "{tx.spent_category.name}" '
-                    f'on {tx.transaction_date} already exists.'
+                    f'on {tx.transaction_date} for "{acct_label}" already exists.'
                 )
                 return _safe_redirect(request, 'today')
         if tx.debt:
@@ -1551,6 +1700,22 @@ def debts_add(request):
     return redirect('debts')
 
 
+def _find_duplicate_category_tx(user, tx_date, spent_category, account, exclude_pk=None):
+    """Return an active transaction matching (user, date, spent_category, account), if any."""
+    if not spent_category:
+        return None
+    qs = Transaction.objects.filter(
+        user=user,
+        transaction_date=tx_date,
+        spent_category=spent_category,
+        account=account,
+        is_active=True,
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.first()
+
+
 def _validate_account_balance(account, amount, existing_tx=None):
     """Return an error string if account lacks sufficient balance for amount, else None."""
     if not account:
@@ -1568,9 +1733,11 @@ def _validate_account_balance(account, amount, existing_tx=None):
     return None
 
 
-def _validate_debt_repayment_amount(debt, amount):
+def _validate_debt_repayment_amount(debt, amount, existing_tx=None):
     """Return an error string if amount cannot be applied to debt's remaining balance, else None."""
     remaining = Decimal(debt.balance or 0)
+    if existing_tx and existing_tx.is_active and existing_tx.debt_id == debt.id:
+        remaining += Decimal(existing_tx.amount or 0)
     if remaining <= 0:
         return f'"{debt.name}" is already settled.'
     if amount > remaining:

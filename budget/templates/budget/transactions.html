@@ -118,29 +118,67 @@
                 {% else %}
                   {{ t.account.name|default:"—" }}
                 {% endif %}
+                {% if t.spent_category %} &bull; {{ t.spent_category.name }}{% endif %}
                 {% if t.fee and t.fee > 0 %} &bull; Tariff: {{ t.fee|money }}{% endif %}
                 {% if not t.is_active %} &bull; Deactivated{% endif %}
               </small>
             </div>
 
-            <div class="flex items-center gap-4">
+            <div class="flex flex-wrap items-center justify-end gap-2">
               {% if t.kind == 'income' or t.kind == 'adjustment' and t.adjustment_type == 'credit' %}
-                <span class="text-sm font-semibold text-emerald-600 dark:text-emerald-400">+{{ t.amount|money }}</span>
+                <span class="text-sm font-semibold text-emerald-600 dark:text-emerald-400 mr-1">+{{ t.amount|money }}</span>
               {% elif t.kind == 'expense' or t.kind == 'adjustment' and t.adjustment_type == 'debit' %}
-                <span class="text-sm font-semibold text-red-600 dark:text-red-400">-{{ t.amount|money }}</span>
+                <span class="text-sm font-semibold text-red-600 dark:text-red-400 mr-1">-{{ t.amount|money }}</span>
               {% else %}
-                <span class="text-sm font-semibold text-slate-900 dark:text-slate-50">{{ t.amount|money }}</span>
+                <span class="text-sm font-semibold text-slate-900 dark:text-slate-50 mr-1">{{ t.amount|money }}</span>
               {% endif %}
+
+              {% if t.kind == 'expense' and t.is_active and not t.debt_id %}
+                <button
+                  type="button"
+                  class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer transition-colors"
+                  data-tx-id="{{ t.id }}"
+                  data-tx-cat-name="{% if t.spent_category %}{{ t.spent_category.name }}{% else %}Uncategorised{% endif %}"
+                  data-tx-account-name="{{ t.account.name|default:'Account' }}"
+                  data-tx-account-balance="{{ t.account_balance_str }}"
+                  data-tx-amount="{{ t.amount }}"
+                  data-tx-next="{% url 'transactions' %}?month={{ month }}"
+                  onclick="openAddChargeModal(this)"
+                >
+                  + Charge
+                </button>
+              {% endif %}
+
+              <button
+                type="button"
+                class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer transition-colors"
+                data-tx-id="{{ t.id }}"
+                data-tx-kind="{{ t.kind }}"
+                data-tx-date="{{ t.transaction_date|date:'Y-m-d' }}"
+                data-tx-account="{{ t.account_id|default:'' }}"
+                data-tx-to-account="{{ t.to_account_id|default:'' }}"
+                data-tx-cat="{{ t.spent_category_id|default:'' }}"
+                data-tx-cat-label="{% if t.spent_category %}{{ t.spent_category.full_path }}{% endif %}"
+                data-tx-amount="{{ t.amount }}"
+                data-tx-fee="{{ t.fee|default:'0.00' }}"
+                data-tx-fee-bcat="{{ t.fee_budget_category_id|default:'' }}"
+                data-tx-description="{{ t.description|escapejs }}"
+                data-tx-active="{% if t.is_active %}1{% else %}0{% endif %}"
+                data-tx-has-debt="{% if t.debt_id %}1{% else %}0{% endif %}"
+                onclick="openEditTxModal(this)"
+              >
+                Edit
+              </button>
 
               <form
                 method="post"
                 action="{% url 'transactions_delete' t.id %}"
-                class="m-0"
+                class="m-0 inline-flex items-center"
                 onsubmit="return confirm('Delete this transaction?');"
               >
                 {% csrf_token %}
                 <input type="hidden" name="next" value="{% url 'transactions' %}?month={{ month }}">
-                <button type="submit" class="bg-transparent border-0 text-sm text-red-600 dark:text-red-400 underline cursor-pointer px-1 py-0.5 hover:opacity-80">Delete</button>
+                <button type="submit" class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer transition-colors">Delete</button>
               </form>
             </div>
           </li>
@@ -148,6 +186,109 @@
       </ul>
     {% endif %}
   </section>
+
+  <!-- Edit Transaction Modal -->
+  <div id="edit-tx-modal" class="modal-overlay hidden fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 bg-slate-900/55 dark:bg-[#05090f]/80 backdrop-blur-sm">
+    <div class="w-full max-w-[500px] max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-y-auto rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] shadow-2xl">
+      <div class="flex items-center justify-between px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-200 dark:border-white/10">
+        <h2 id="edit-tx-modal-title" class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Edit Transaction</h2>
+        <button type="button" class="bg-transparent border-0 text-slate-500 hover:text-slate-900 dark:hover:text-slate-50 text-2xl leading-none cursor-pointer px-1.5 py-0.5 rounded-md" data-modal-close="edit-tx-modal">&times;</button>
+      </div>
+
+      <form method="post" id="edit-tx-form" action="" class="m-0 p-5 sm:p-6 flex flex-col gap-4">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{% url 'transactions' %}?month={{ month }}">
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-kind">Type</label>
+            <select id="edit-tx-kind" name="kind" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="expense">Expense</option>
+              <option value="income">Income</option>
+              <option value="transfer">Transfer</option>
+            </select>
+            <div id="edit-tx-kind-locked" class="hidden rounded-[10px] border border-slate-200 dark:border-[#26354a] bg-slate-50 dark:bg-[#0f1622] px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-300"></div>
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-date">Date *</label>
+            <input id="edit-tx-date" name="transaction_date" type="date" required class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-account">Account *</label>
+          <select id="edit-tx-account" name="account" required class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            {% for a in active_accounts %}
+              <option value="{{ a.id }}">{{ a.name }} ({{ a.balance|money }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div id="edit-tx-to-account-row" class="hidden flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-to-account">To Account *</label>
+          <select id="edit-tx-to-account" name="to_account" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="" disabled>Select destination account</option>
+            {% for a in active_accounts %}
+              <option value="{{ a.id }}">{{ a.name }} ({{ a.balance|money }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div id="edit-tx-category-row" class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-category">Spent Category</label>
+          <select id="edit-tx-category" name="category" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="">No category</option>
+            {% for c in spent_categories %}
+              <option value="{{ c.id }}">{{ c.full_path }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-amount">Amount *</label>
+            <input id="edit-tx-amount" name="amount" type="number" step="0.01" min="0.01" required placeholder="0.00" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+            <div id="edit-tx-amount-hint" class="text-xs text-slate-400 dark:text-slate-500"></div>
+          </div>
+
+          <div id="edit-tx-fee-row" class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-fee">Tariff / Fee</label>
+            <input id="edit-tx-fee" name="fee" type="number" step="0.01" min="0" placeholder="0.00" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+        </div>
+
+        <div id="edit-tx-fee-bcat-row" class="hidden flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-fee-bcat">Fee Budget Category</label>
+          <select id="edit-tx-fee-bcat" name="fee_budget_category" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="">Fee Budget Category (optional)</option>
+            {% for bc in budget_categories %}
+              <option value="{{ bc.id }}">{{ bc.name }} ({{ bc.grouping.name }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-description">Description / Narrative</label>
+          <input id="edit-tx-description" name="description" type="text" maxlength="200" placeholder="Description or narrative" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm text-slate-900 dark:text-slate-50">
+            <input id="edit-tx-is-active" name="is_active" type="checkbox" class="w-4 h-4 accent-[#ff6b00]" checked />
+            <span><strong>Active transaction</strong> (counts in balances and reports)</span>
+          </label>
+        </div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+          <button type="button" class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]" data-modal-close="edit-tx-modal">Cancel</button>
+          <button type="submit" class="rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2 text-sm font-semibold text-white cursor-pointer transition-colors">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  {% include "budget/_add_charge_modal.html" %}
 </div>
 {% endblock %}
 
@@ -249,4 +390,183 @@
 })();
 </script>
 {% endif %}
+
+<script>
+(function () {
+  var accountsMeta = {{ accounts_json|safe }};
+  var form = document.getElementById('edit-tx-form');
+  var titleEl = document.getElementById('edit-tx-modal-title');
+  var kindEl = document.getElementById('edit-tx-kind');
+  var kindLockedEl = document.getElementById('edit-tx-kind-locked');
+  var dateEl = document.getElementById('edit-tx-date');
+  var acctEl = document.getElementById('edit-tx-account');
+  var toAcctRow = document.getElementById('edit-tx-to-account-row');
+  var toAcctEl = document.getElementById('edit-tx-to-account');
+  var catRow = document.getElementById('edit-tx-category-row');
+  var catEl = document.getElementById('edit-tx-category');
+  var amtEl = document.getElementById('edit-tx-amount');
+  var amtHintEl = document.getElementById('edit-tx-amount-hint');
+  var feeRow = document.getElementById('edit-tx-fee-row');
+  var feeEl = document.getElementById('edit-tx-fee');
+  var feeBcatRow = document.getElementById('edit-tx-fee-bcat-row');
+  var feeBcatEl = document.getElementById('edit-tx-fee-bcat');
+  var descEl = document.getElementById('edit-tx-description');
+  var activeEl = document.getElementById('edit-tx-is-active');
+
+  var origKind = 'expense';
+  var origAcctId = '';
+  var origAmount = 0;
+  var origFee = 0;
+  var origActive = false;
+  var isLockedKind = false;
+
+  function clearTempOptions(selectEl) {
+    if (!selectEl) return;
+    selectEl.querySelectorAll('option[data-temp-edit="1"]').forEach(function (opt) {
+      opt.remove();
+    });
+  }
+
+  function ensureAccountOption(selectEl, acctId) {
+    if (!selectEl || !acctId) return;
+    var exists = Array.prototype.some.call(selectEl.options, function (opt) {
+      return String(opt.value) === String(acctId);
+    });
+    if (!exists && accountsMeta[acctId]) {
+      var opt = document.createElement('option');
+      opt.value = String(acctId);
+      opt.textContent = accountsMeta[acctId].display + (accountsMeta[acctId].is_archived ? ' [Archived]' : '');
+      opt.dataset.tempEdit = '1';
+      selectEl.appendChild(opt);
+    }
+  }
+
+  function ensureCategoryOption(catId, catLabel) {
+    if (!catEl || !catId) return;
+    var exists = Array.prototype.some.call(catEl.options, function (opt) {
+      return String(opt.value) === String(catId);
+    });
+    if (!exists) {
+      var opt = document.createElement('option');
+      opt.value = String(catId);
+      opt.textContent = catLabel || ('Category #' + catId);
+      opt.dataset.tempEdit = '1';
+      catEl.appendChild(opt);
+    }
+  }
+
+  function updateEditState() {
+    var k = isLockedKind ? origKind : kindEl.value;
+    if (k === 'transfer') {
+      toAcctRow.classList.remove('hidden');
+      toAcctEl.required = true;
+      catRow.classList.add('hidden');
+      feeRow.classList.remove('hidden');
+    } else if (k === 'income' || k === 'adjustment') {
+      toAcctRow.classList.add('hidden');
+      toAcctEl.required = false;
+      catRow.classList.add('hidden');
+      feeRow.classList.add('hidden');
+      feeEl.value = '';
+    } else {
+      toAcctRow.classList.add('hidden');
+      toAcctEl.required = false;
+      catRow.classList.toggle('hidden', isLockedKind);
+      feeRow.classList.remove('hidden');
+    }
+
+    var feeVal = Number(feeEl.value || 0);
+    var showFeeBcat = (k === 'expense' || k === 'transfer') && feeVal > 0;
+    feeBcatRow.classList.toggle('hidden', !showFeeBcat);
+    if (!showFeeBcat) feeBcatEl.value = '';
+
+    var acctId = acctEl.value;
+    if (k === 'transfer') {
+      Array.prototype.forEach.call(toAcctEl.options, function (opt) {
+        if (opt.value) opt.disabled = (opt.value === String(acctId));
+      });
+    }
+
+    var acct = accountsMeta[acctId];
+    var isActiveNow = activeEl.checked;
+    var needsBalanceCheck = isActiveNow && (k === 'expense' || k === 'transfer');
+    if (acct && needsBalanceCheck) {
+      var avail = Number(acct.balance || 0);
+      if (origActive && String(acctId) === String(origAcctId)) {
+        avail += Number(origAmount || 0) + Number(origFee || 0);
+      }
+      avail = Math.max(0, avail);
+      var maxAmt = Math.max(0, avail - Math.max(0, feeVal));
+      amtEl.max = maxAmt.toFixed(2);
+      amtHintEl.textContent = 'Available balance: ' + avail.toFixed(2);
+      var curAmt = parseFloat(amtEl.value);
+      if (!isNaN(curAmt) && curAmt > maxAmt) {
+        amtEl.setCustomValidity('Amount plus fee cannot exceed available balance (' + avail.toFixed(2) + ').');
+      } else {
+        amtEl.setCustomValidity('');
+      }
+    } else {
+      amtEl.removeAttribute('max');
+      amtEl.setCustomValidity('');
+      amtHintEl.textContent = '';
+    }
+  }
+
+  [kindEl, acctEl, amtEl, feeEl, activeEl].forEach(function (el) {
+    if (el) {
+      el.addEventListener('change', updateEditState);
+      el.addEventListener('input', updateEditState);
+    }
+  });
+
+  window.openEditTxModal = function (btn) {
+    var txId = btn.getAttribute('data-tx-id');
+    origKind = btn.getAttribute('data-tx-kind') || 'expense';
+    origAcctId = btn.getAttribute('data-tx-account') || '';
+    origAmount = parseFloat(btn.getAttribute('data-tx-amount') || '0') || 0;
+    origFee = parseFloat(btn.getAttribute('data-tx-fee') || '0') || 0;
+    origActive = btn.getAttribute('data-tx-active') === '1';
+    var hasDebt = btn.getAttribute('data-tx-has-debt') === '1';
+    isLockedKind = (origKind === 'adjustment' || hasDebt);
+
+    form.action = '/transactions/' + txId + '/edit/';
+    titleEl.textContent = 'Edit Transaction (TX-' + txId + ')';
+
+    clearTempOptions(acctEl);
+    clearTempOptions(toAcctEl);
+    clearTempOptions(catEl);
+
+    ensureAccountOption(acctEl, origAcctId);
+    var toAcctId = btn.getAttribute('data-tx-to-account') || '';
+    ensureAccountOption(toAcctEl, toAcctId);
+    var catId = btn.getAttribute('data-tx-cat') || '';
+    ensureCategoryOption(catId, btn.getAttribute('data-tx-cat-label') || '');
+
+    if (isLockedKind) {
+      kindEl.classList.add('hidden');
+      kindEl.disabled = true;
+      kindLockedEl.classList.remove('hidden');
+      kindLockedEl.textContent = hasDebt ? 'Debt Repayment' : 'Account Adjustment';
+    } else {
+      kindEl.classList.remove('hidden');
+      kindEl.disabled = false;
+      kindEl.value = origKind;
+      kindLockedEl.classList.add('hidden');
+    }
+
+    dateEl.value = btn.getAttribute('data-tx-date') || '';
+    acctEl.value = origAcctId;
+    toAcctEl.value = toAcctId;
+    catEl.value = catId;
+    amtEl.value = btn.getAttribute('data-tx-amount') || '';
+    feeEl.value = origFee > 0 ? btn.getAttribute('data-tx-fee') : '';
+    feeBcatEl.value = btn.getAttribute('data-tx-fee-bcat') || '';
+    descEl.value = btn.getAttribute('data-tx-description') || '';
+    activeEl.checked = origActive;
+
+    updateEditState();
+    window.openModal('edit-tx-modal');
+  };
+})();
+</script>
 {% endblock %}

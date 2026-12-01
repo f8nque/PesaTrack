@@ -1,4 +1,5 @@
 import io
+import json
 from datetime import date, timedelta
 from decimal import Decimal
 from django.contrib.auth.models import User
@@ -155,39 +156,69 @@ class BudgetArchitectureTests(TestCase):
         self.assertEqual(res_overlap.context['current_budget'].id, overlap_b.id)
 
     def test_restrict_one_entry_per_category_and_date(self):
-        Account.objects.create(
+        cash = Account.objects.create(
             user=self.user, name='Cash', kind='cash', opening_balance=Decimal('10000.00'), is_default=True
+        )
+        mpesa = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('10000.00')
         )
         group = BudgetGroupCategory.objects.create(user=self.user, name='UPKEEP', priority=1)
         bcat = BudgetCategory.objects.create(user=self.user, grouping=group, name='Shopping', category_type='needs')
         scat1 = SpentCategory.objects.create(user=self.user, budget_category=bcat, name='MEAT')
         scat2 = SpentCategory.objects.create(user=self.user, budget_category=bcat, name='MILK')
 
-        # 1. Create first transaction for scat1 on self.today
+        # 1. Create first transaction for scat1 on self.today with Cash
         self.client.post('/today/save/', {
             'amount': '150.00',
+            'account': cash.id,
             'category': scat1.id,
             'date': str(self.today),
             'narrative': 'First meat purchase',
         })
-        tx1 = Transaction.objects.get(user=self.user, spent_category=scat1, transaction_date=self.today)
+        tx1 = Transaction.objects.get(user=self.user, spent_category=scat1, transaction_date=self.today, account=cash)
 
-        # 2. Duplicate attempt on same date and same category must be rejected
+        # 2. Duplicate attempt on same date, same category, and SAME account must be rejected
         res_dup = self.client.post('/today/save/', {
             'amount': '200.00',
+            'account': cash.id,
             'category': scat1.id,
             'date': str(self.today),
             'narrative': 'Duplicate meat purchase',
         }, follow=True)
         self.assertContains(res_dup, 'already exists')
         self.assertEqual(
-            Transaction.objects.filter(user=self.user, spent_category=scat1, transaction_date=self.today, is_active=True).count(),
+            Transaction.objects.filter(
+                user=self.user, spent_category=scat1, transaction_date=self.today, account=cash, is_active=True
+            ).count(),
             1
         )
 
-        # 3. Different category on same date is allowed
+        # 2b. Same category and same date on a DIFFERENT account (M-Pesa) IS allowed
+        res_diff_acct = self.client.post('/today/save/', {
+            'amount': '250.00',
+            'account': mpesa.id,
+            'category': scat1.id,
+            'date': str(self.today),
+            'narrative': 'Meat purchase via M-Pesa',
+        }, follow=True)
+        self.assertEqual(res_diff_acct.status_code, 200)
+        self.assertEqual(
+            Transaction.objects.filter(
+                user=self.user, spent_category=scat1, transaction_date=self.today, is_active=True
+            ).count(),
+            2
+        )
+
+        # Verify today view recorded_map_json includes account_id
+        recorded_map = json.loads(res_diff_acct.context['recorded_map_json'])
+        today_entries = recorded_map.get(str(self.today), [])
+        self.assertTrue(any(e['cat_id'] == scat1.id and e['account_id'] == cash.id for e in today_entries))
+        self.assertTrue(any(e['cat_id'] == scat1.id and e['account_id'] == mpesa.id for e in today_entries))
+
+        # 3. Different category on same date and same account is allowed
         self.client.post('/today/save/', {
             'amount': '80.00',
+            'account': cash.id,
             'category': scat2.id,
             'date': str(self.today),
             'narrative': 'Milk purchase',
@@ -198,6 +229,7 @@ class BudgetArchitectureTests(TestCase):
         other_date = str(self.today.replace(day=self.today.day - 1 if self.today.day > 1 else 28))
         self.client.post('/today/save/', {
             'amount': '120.00',
+            'account': cash.id,
             'category': scat1.id,
             'date': other_date,
             'narrative': 'Meat purchase other date',
@@ -208,6 +240,7 @@ class BudgetArchitectureTests(TestCase):
         self.client.post('/today/save/', {
             'id': tx1.id,
             'amount': '175.00',
+            'account': cash.id,
             'category': scat1.id,
             'date': str(self.today),
             'narrative': 'First meat purchase',
@@ -216,27 +249,147 @@ class BudgetArchitectureTests(TestCase):
         tx1.refresh_from_db()
         self.assertEqual(float(tx1.amount), 175.0)
 
-        # 6. Deactivating tx1 allows a new active entry for scat1 on self.today
+        # 6. Deactivating tx1 allows a new active entry for scat1 on self.today for Cash
         self.client.post(f'/transactions/{tx1.id}/toggle/')
         tx1.refresh_from_db()
         self.assertFalse(tx1.is_active)
 
         self.client.post('/today/save/', {
             'amount': '220.00',
+            'account': cash.id,
             'category': scat1.id,
             'date': str(self.today),
             'narrative': 'New active meat purchase after deactivating old one',
         })
         self.assertEqual(
-            Transaction.objects.filter(user=self.user, spent_category=scat1, transaction_date=self.today, is_active=True).count(),
+            Transaction.objects.filter(
+                user=self.user, spent_category=scat1, transaction_date=self.today, account=cash, is_active=True
+            ).count(),
             1
         )
 
-        # 7. Reactivating tx1 now fails because another active entry exists
+        # 7. Reactivating tx1 now fails because another active entry exists for Cash
         res_reactivate = self.client.post(f'/transactions/{tx1.id}/toggle/', follow=True)
         self.assertContains(res_reactivate, 'already exists')
         tx1.refresh_from_db()
         self.assertFalse(tx1.is_active)
+
+    def test_add_charge_and_transactions_edit(self):
+        cash = Account.objects.create(
+            user=self.user, name='Cash', kind='cash', opening_balance=Decimal('1000.00'), is_default=True
+        )
+        mpesa = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('500.00')
+        )
+        group = BudgetGroupCategory.objects.create(user=self.user, name='UPKEEP', priority=1)
+        bcat = BudgetCategory.objects.create(user=self.user, grouping=group, name='Shopping', category_type='needs')
+        scat_meat = SpentCategory.objects.create(user=self.user, budget_category=bcat, name='MEAT')
+        scat_milk = SpentCategory.objects.create(user=self.user, budget_category=bcat, name='MILK')
+
+        # Record initial spend of 300 on Cash for MEAT
+        self.client.post('/today/save/', {
+            'amount': '300.00',
+            'account': cash.id,
+            'category': scat_meat.id,
+            'date': str(self.today),
+            'narrative': 'Beef',
+        })
+        tx = Transaction.objects.get(user=self.user, spent_category=scat_meat, account=cash)
+        self.assertEqual(float(cash.balance), 700.0)
+
+        # Verify + Charge and Edit buttons render on Today and Transactions pages
+        res_today = self.client.get('/')
+        self.assertContains(res_today, '+ Charge')
+        res_txs = self.client.get('/transactions/')
+        self.assertContains(res_txs, '+ Charge')
+        self.assertContains(res_txs, 'openEditTxModal')
+
+        # 1. Add additional charge of 150 with note -> total becomes 450, Cash balance becomes 550
+        res_charge = self.client.post(f'/transactions/{tx.id}/add-charge/', {
+            'amount': '150.00',
+            'note': 'Bones',
+            'next': '/',
+        }, follow=True)
+        self.assertEqual(res_charge.status_code, 200)
+        tx.refresh_from_db()
+        self.assertEqual(float(tx.amount), 450.0)
+        self.assertEqual(tx.description, 'Beef; Bones')
+        self.assertEqual(float(cash.balance), 550.0)
+
+        # 2. Adding charge exceeding remaining balance (550) is rejected
+        res_over = self.client.post(f'/transactions/{tx.id}/add-charge/', {
+            'amount': '600.00',
+            'next': '/transactions/',
+        }, follow=True)
+        self.assertContains(res_over, 'exceeds available balance')
+        tx.refresh_from_db()
+        self.assertEqual(float(tx.amount), 450.0)
+
+        # 3. Edit transaction from Transactions page (change category to MILK, amount to 200, account to M-Pesa)
+        month_str = self.today.strftime('%Y-%m')
+        res_edit = self.client.post(f'/transactions/{tx.id}/edit/', {
+            'kind': 'expense',
+            'transaction_date': str(self.today),
+            'account': mpesa.id,
+            'category': scat_milk.id,
+            'amount': '200.00',
+            'fee': '10.00',
+            'description': 'Fresh Milk',
+            'is_active': 'on',
+            'next': f'/transactions/?month={month_str}',
+        }, follow=True)
+        self.assertEqual(res_edit.status_code, 200)
+        tx.refresh_from_db()
+        self.assertEqual(tx.account_id, mpesa.id)
+        self.assertEqual(tx.spent_category_id, scat_milk.id)
+        self.assertEqual(float(tx.amount), 200.0)
+        self.assertEqual(float(tx.fee), 10.0)
+        self.assertEqual(tx.description, 'Fresh Milk')
+        # Cash restored to 1000, M-Pesa deducted 210 -> 290
+        self.assertEqual(float(cash.balance), 1000.0)
+        self.assertEqual(float(mpesa.balance), 290.0)
+
+        # 4. Deactivating via edit prevents add-charge
+        self.client.post(f'/transactions/{tx.id}/edit/', {
+            'kind': 'expense',
+            'transaction_date': str(self.today),
+            'account': mpesa.id,
+            'category': scat_milk.id,
+            'amount': '200.00',
+            'fee': '10.00',
+            'description': 'Fresh Milk',
+            'next': f'/transactions/?month={month_str}',
+        })
+        tx.refresh_from_db()
+        self.assertFalse(tx.is_active)
+        self.assertEqual(float(mpesa.balance), 500.0)
+
+        res_inactive_charge = self.client.post(f'/transactions/{tx.id}/add-charge/', {
+            'amount': '50.00',
+            'next': '/',
+        }, follow=True)
+        self.assertContains(res_inactive_charge, 'Cannot add charge to deactivated')
+
+        # 5. Editing to conflict with an existing active (date, category, account) is rejected
+        self.client.post('/today/save/', {
+            'amount': '90.00',
+            'account': mpesa.id,
+            'category': scat_milk.id,
+            'date': str(self.today),
+            'narrative': 'Other milk',
+        })
+        res_edit_dup = self.client.post(f'/transactions/{tx.id}/edit/', {
+            'kind': 'expense',
+            'transaction_date': str(self.today),
+            'account': mpesa.id,
+            'category': scat_milk.id,
+            'amount': '100.00',
+            'is_active': 'on',
+            'next': f'/transactions/?month={month_str}',
+        }, follow=True)
+        self.assertContains(res_edit_dup, 'already exists')
+        tx.refresh_from_db()
+        self.assertFalse(tx.is_active)
 
 
 class BankingAccountArchitectureTests(TestCase):

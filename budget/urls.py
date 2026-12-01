@@ -23,6 +23,8 @@ urlpatterns = [
     # Transactions
     path('transactions/', views.transactions_view, name='transactions'),
     path('transactions/add/', views.transactions_add, name='transactions_add'),
+    path('transactions/<int:pk>/edit/', views.transactions_edit, name='transactions_edit'),
+    path('transactions/<int:pk>/add-charge/', views.transactions_add_charge, name='transactions_add_charge'),
     path('transactions/<int:pk>/toggle/', views.transactions_toggle, name='transactions_toggle'),
     path('transactions/<int:pk>/delete/', views.transactions_delete, name='transactions_delete'),
 
