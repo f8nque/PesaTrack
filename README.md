@@ -16,6 +16,7 @@ flowchart LR
     Tx -->|actuals| Budget["Budget Plan"]
     Tx -->|cashflow & balances| Dash["Dashboard"]
     Budget -->|plan vs actual| Dash
+    Tx -->|weekly digest| Weekly["Weekly Summary (Email / Telegram / WhatsApp)"]
 ```
 
 ### 1. Accounts & Sub-Accounts (Pots)
@@ -75,6 +76,44 @@ Provides a month-selectable (`?month=YYYY-MM`) snapshot:
 - **Credits**: Register loans/credits (`Debt`) linked to a `debtors` account, optional `BudgetCategory`, principal, registration date, service/due date, interest rate, and minimum payment.
 - **Payments**: Record repayments as `expense` transactions linked to the debt. Validates both available payment account balance and that the repayment does not exceed the remaining debt balance.
 - **Analysis**: Annual **Debtors × Months (Jan–Dec)** matrix showing amounts borrowed, repaid, net change, and outstanding balance.
+
+### 7. Weekly Executive Summary & Delivery Setup (`/reports/weekly/`)
+- **Weekly Executive Summary (`/reports/weekly/` & `/reports/weekly/<week_slug>/`)**: Summarizes any ISO week (`YYYY-Www`, date `YYYY-MM-DD`, or `current`) with headline spend/income KPIs, budget burn rate vs. time pace, cross-month cycle splits, priority category highlights, spike detection, account balances, and audit callouts (uncategorised expenses, silent adjustments, unlinked fees, mid-cycle budget edits).
+- **Report Links & Revocable Snapshots (`/reports/weekly/share/<uuid>/`)**: Every digest includes a **Report Link** (either the direct report URL or a revocable read-only snapshot link). From the report page you can save/refresh snapshots, copy the report link, rotate the share token, or revoke public access.
+
+Configure delivery channels under **Setup**:
+
+1. **Email Setup (`/setup/email/` — Free Automated Delivery)**
+   - **Gmail SMTP (Recommended Free Option)**: Enable 2-Step Verification on your Google Account, generate a 16-character **App Password** (Google Account → Security → App Passwords), then enter your Gmail address and App Password (`smtp.gmail.com:587` with STARTTLS is configured automatically).
+   - **Custom SMTP / App Default Mailer**: Alternatively configure any SMTP host/port (STARTTLS or SSL) or use Django's `MAILERS['default']` backend.
+   - Sends a multipart plain-text + HTML email containing headline KPI cards, category/account highlights, and a clickable **Open Full Weekly Report** button.
+
+2. **Telegram Setup (`/setup/telegram/` — Free Automated Delivery)**
+   - **Telegram Bot API**: Message `@BotFather` in Telegram (`/newbot`) to create a bot and copy its **Bot Token**, then start a chat with the bot (or add it to a group/channel) and enter your **Chat ID** (e.g. via `@userinfobot`).
+   - **Quick Share Link**: Optionally use `t.me/share/url` links without a bot token for manual sharing.
+   - Sends HTML-formatted digests with a clickable report link (`disable_notification` optional).
+
+3. **WhatsApp Setup (`/setup/whatsapp/`)**
+   - **Click-to-Chat (`wa.me`)**: Free, no API keys required — prepares a pre-filled `wa.me` link to open and send manually in WhatsApp.
+   - **Automated APIs**: Supports **WhatsApp Cloud API (Meta)**, **Twilio WhatsApp**, and **Custom Webhook / Bridge** (`Evolution API`, `n8n`, `Zapier`). *Note: Meta Cloud API and Twilio may incur per-message costs for business-initiated messages; use Email or Telegram Bot API for free unattended automation.*
+
+**Scheduled Automation (`send_weekly_report`)**:
+```bash
+# Preview formatted messages for all enabled channels without sending
+python manage.py send_weekly_report --dry-run
+
+# Send to a specific channel (email, telegram, whatsapp, or all)
+python manage.py send_weekly_report --channel email --base-url https://budget.yourdomain.com
+python manage.py send_weekly_report --channel telegram --base-url https://budget.yourdomain.com
+python manage.py send_weekly_report --channel all --week 2026-W49 --user yourusername
+
+# Re-send a week that was already logged as sent
+python manage.py send_weekly_report --channel email --week 2026-W49 --force
+```
+Example Sunday 19:00 cron entry:
+```cron
+0 19 * * 0 /path/to/env/bin/python /path/to/budget-app/manage.py send_weekly_report --channel all --base-url https://budget.yourdomain.com
+```
 
 ---
 
