@@ -16,16 +16,24 @@
       </p>
     </div>
 
-    <form method="get" action="{% url 'dashboard' %}" class="!m-0 !flex items-center">
-      <input
-        type="month"
-        name="month"
-        value="{{ s.month }}"
-        onchange="this.form.submit()"
-        aria-label="Select month"
-        class="px-3.5 py-2 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-sm outline-none focus:border-orange-500"
-      />
-    </form>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <a
+        href="{% url 'weekly_report' %}"
+        class="inline-flex items-center gap-1.5 rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 no-underline hover:border-orange-500 dark:hover:border-[#ff6b00] hover:text-orange-600 dark:hover:text-[#ff6b00] transition-colors shadow-sm"
+      >
+        <span>Weekly Executive Summary &rarr;</span>
+      </a>
+      <form method="get" action="{% url 'dashboard' %}" class="!m-0 !flex items-center">
+        <input
+          type="month"
+          name="month"
+          value="{{ s.month }}"
+          onchange="this.form.submit()"
+          aria-label="Select month"
+          class="px-3.5 py-2 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-sm outline-none focus:border-orange-500"
+        />
+      </form>
+    </div>
   </div>
 
   <!-- Summary Facts Grid -->

@@ -1,0 +1,80 @@
+<!-- Shared Schedule & Report Link Options -->
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+  <div>
+    <label for="id_delivery_day" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+      Delivery Day
+    </label>
+    <select
+      id="id_delivery_day"
+      name="delivery_day"
+      class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+    >
+      {% for val, label in weekday_choices %}
+        <option value="{{ val }}" {% if config.delivery_day == val %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div>
+    <label for="id_delivery_time" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+      Delivery Time
+    </label>
+    <input
+      id="id_delivery_time"
+      type="time"
+      name="delivery_time"
+      value="{{ config.delivery_time|time:'H:i' }}"
+      class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+    />
+  </div>
+
+  <div>
+    <label for="id_timezone_name" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+      Timezone
+    </label>
+    <input
+      id="id_timezone_name"
+      type="text"
+      name="timezone_name"
+      value="{{ config.timezone_name }}"
+      placeholder="Africa/Nairobi"
+      class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+    />
+  </div>
+</div>
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+  <div class="sm:col-span-2">
+    <label for="id_base_url" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+      App Base URL (Optional, for Cron / Scheduled Digests)
+    </label>
+    <input
+      id="id_base_url"
+      type="url"
+      name="base_url"
+      value="{{ config.base_url }}"
+      placeholder="https://budget.yourdomain.com"
+      class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+    />
+  </div>
+
+  <label class="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+    <input
+      type="checkbox"
+      name="include_share_link"
+      {% if config.include_share_link %}checked{% endif %}
+      class="h-4 w-4 accent-[#ea580c] dark:accent-[#ff6b00]"
+    />
+    <span>Include revocable shareable report link</span>
+  </label>
+
+  <label class="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+    <input
+      type="checkbox"
+      name="auto_snapshot_on_send"
+      {% if config.auto_snapshot_on_send %}checked{% endif %}
+      class="h-4 w-4 accent-[#ea580c] dark:accent-[#ff6b00]"
+    />
+    <span>Auto-save weekly snapshot when sending</span>
+  </label>
+</div>

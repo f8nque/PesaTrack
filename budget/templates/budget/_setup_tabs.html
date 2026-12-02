@@ -1,0 +1,27 @@
+<!-- Setup Sub-navigation Tabs -->
+<div class="flex flex-col sm:inline-flex sm:flex-row flex-wrap w-full sm:w-auto max-w-full gap-1 rounded-2xl sm:rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-1.5 sm:p-1 shadow-sm">
+  <a
+    href="{% url 'setup' %}"
+    class="w-full sm:w-auto inline-flex items-center gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if setup_tab != 'whatsapp' and setup_tab != 'email' and setup_tab != 'telegram' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+  >
+    <span>Categories Import</span>
+  </a>
+  <a
+    href="{% url 'setup_whatsapp' %}"
+    class="w-full sm:w-auto inline-flex items-center gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if setup_tab == 'whatsapp' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+  >
+    <span>WhatsApp</span>
+  </a>
+  <a
+    href="{% url 'setup_email' %}"
+    class="w-full sm:w-auto inline-flex items-center gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if setup_tab == 'email' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+  >
+    <span>Email (Free)</span>
+  </a>
+  <a
+    href="{% url 'setup_telegram' %}"
+    class="w-full sm:w-auto inline-flex items-center gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if setup_tab == 'telegram' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+  >
+    <span>Telegram (Free)</span>
+  </a>
+</div>

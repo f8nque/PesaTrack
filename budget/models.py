@@ -1,3 +1,5 @@
+import datetime
+import uuid
 from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
@@ -289,3 +291,230 @@ class Transaction(models.Model):
 
     def __str__(self):
         return f"{self.kind}: {self.amount} ({self.transaction_date})"
+
+
+class DigestScheduleMixin(models.Model):
+    """Shared schedule, link, and delivery status fields for weekly digest channels."""
+    WEEKDAYS = [
+        (0, 'Monday'),
+        (1, 'Tuesday'),
+        (2, 'Wednesday'),
+        (3, 'Thursday'),
+        (4, 'Friday'),
+        (5, 'Saturday'),
+        (6, 'Sunday'),
+    ]
+
+    is_enabled = models.BooleanField(default=False)
+    delivery_day = models.PositiveSmallIntegerField(choices=WEEKDAYS, default=6)
+    delivery_time = models.TimeField(default=datetime.time(19, 0))
+    timezone_name = models.CharField(max_length=64, default='Africa/Nairobi')
+    include_share_link = models.BooleanField(default=True)
+    auto_snapshot_on_send = models.BooleanField(default=True)
+    base_url = models.URLField(
+        blank=True, default='',
+        help_text="Optional base URL (e.g. https://budget.example.com) used for links in scheduled digests",
+    )
+
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=20, blank=True, default='')
+    last_error = models.TextField(blank=True, default='')
+
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class WhatsAppConfig(models.Model):
+    """Per-user WhatsApp integration & weekly executive summary delivery preferences."""
+    PROVIDERS = [
+        ('wa_me', 'WhatsApp Click-to-Chat (wa.me Link)'),
+        ('meta_cloud', 'WhatsApp Cloud API (Meta)'),
+        ('twilio', 'Twilio WhatsApp'),
+        ('webhook', 'Custom Webhook / Bridge'),
+    ]
+    WEEKDAYS = [
+        (0, 'Monday'),
+        (1, 'Tuesday'),
+        (2, 'Wednesday'),
+        (3, 'Thursday'),
+        (4, 'Friday'),
+        (5, 'Saturday'),
+        (6, 'Sunday'),
+    ]
+
+    user = models.OneToOneField(U, on_delete=models.CASCADE, related_name='whatsapp_config')
+    is_enabled = models.BooleanField(default=False)
+    provider = models.CharField(max_length=20, choices=PROVIDERS, default='wa_me')
+    recipient_number = models.CharField(
+        max_length=30, blank=True, default='',
+        help_text="Recipient WhatsApp phone number in international format, e.g. +254712345678",
+    )
+    delivery_day = models.PositiveSmallIntegerField(choices=WEEKDAYS, default=6)
+    delivery_time = models.TimeField(default=datetime.time(19, 0))
+    timezone_name = models.CharField(max_length=64, default='Africa/Nairobi')
+    include_share_link = models.BooleanField(default=True)
+    auto_snapshot_on_send = models.BooleanField(default=True)
+    base_url = models.URLField(
+        blank=True, default='',
+        help_text="Optional base URL (e.g. https://budget.example.com) used for links in scheduled digests",
+    )
+
+    # Meta WhatsApp Cloud API
+    meta_phone_number_id = models.CharField(max_length=64, blank=True, default='')
+    meta_access_token = models.TextField(blank=True, default='')
+    meta_template_name = models.CharField(max_length=128, blank=True, default='')
+    meta_template_language = models.CharField(max_length=16, blank=True, default='en')
+
+    # Twilio WhatsApp
+    twilio_account_sid = models.CharField(max_length=64, blank=True, default='')
+    twilio_auth_token = models.CharField(max_length=128, blank=True, default='')
+    twilio_from_number = models.CharField(max_length=40, blank=True, default='')
+
+    # Custom Webhook / Bridge
+    webhook_url = models.URLField(blank=True, default='')
+    webhook_auth_token = models.CharField(max_length=255, blank=True, default='')
+
+    # Last delivery status
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=20, blank=True, default='')
+    last_error = models.TextField(blank=True, default='')
+
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"WhatsAppConfig({self.user}, {self.provider})"
+
+
+class WeeklyReportSnapshot(models.Model):
+    """Saved snapshot of a Weekly Executive Summary with a revocable share token."""
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='weekly_snapshots')
+    week_slug = models.CharField(max_length=16)
+    week_start = models.DateField()
+    week_end = models.DateField()
+    share_token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    is_share_active = models.BooleanField(default=True)
+    payload = models.JSONField(default=dict)
+    whatsapp_text = models.TextField(blank=True, default='')
+    generated_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('user', 'week_slug')
+        ordering = ('-week_start', '-id')
+
+    def rotate_token(self):
+        """Issue a new share token, revoking the previous link."""
+        self.share_token = uuid.uuid4()
+        self.is_share_active = True
+        self.save(update_fields=['share_token', 'is_share_active', 'updated_at'])
+        return self.share_token
+
+    def __str__(self):
+        return f"WeeklyReportSnapshot({self.user}, {self.week_slug})"
+
+
+class WhatsAppDeliveryLog(models.Model):
+    """Audit log for WhatsApp weekly summary sends and dry runs."""
+    STATUSES = [
+        ('sent', 'Sent'),
+        ('failed', 'Failed'),
+        ('dry_run', 'Dry Run'),
+    ]
+
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='whatsapp_logs')
+    snapshot = models.ForeignKey(
+        WeeklyReportSnapshot, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='delivery_logs',
+    )
+    week_slug = models.CharField(max_length=16, blank=True, default='')
+    provider = models.CharField(max_length=20)
+    recipient = models.CharField(max_length=30, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUSES)
+    detail = models.TextField(blank=True, default='')
+    message_preview = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ('-created_at', '-id')
+
+    def __str__(self):
+        return f"WhatsAppDeliveryLog({self.week_slug}, {self.provider}, {self.status})"
+
+
+class EmailConfig(DigestScheduleMixin):
+    """Per-user Email (Gmail / SMTP / Default Mailer) weekly executive summary configuration."""
+    PROVIDERS = [
+        ('gmail_smtp', 'Gmail SMTP (Free • App Password)'),
+        ('custom_smtp', 'Custom SMTP Server'),
+        ('django_default', 'App Default Mailer (Console / Server)'),
+    ]
+
+    user = models.OneToOneField(U, on_delete=models.CASCADE, related_name='email_config')
+    provider = models.CharField(max_length=20, choices=PROVIDERS, default='gmail_smtp')
+    recipient_email = models.EmailField(blank=True, default='')
+    from_email = models.CharField(max_length=255, blank=True, default='')
+
+    # SMTP credentials (Gmail defaults to smtp.gmail.com:587 TLS)
+    smtp_host = models.CharField(max_length=255, blank=True, default='smtp.gmail.com')
+    smtp_port = models.PositiveIntegerField(default=587)
+    smtp_username = models.CharField(max_length=255, blank=True, default='')
+    smtp_password = models.CharField(max_length=255, blank=True, default='')
+    smtp_use_tls = models.BooleanField(default=True)
+    smtp_use_ssl = models.BooleanField(default=False)
+
+    def __str__(self):
+        return f"EmailConfig({self.user}, {self.provider})"
+
+
+class TelegramConfig(DigestScheduleMixin):
+    """Per-user Telegram Bot API / Quick Share weekly executive summary configuration."""
+    PROVIDERS = [
+        ('bot_api', 'Telegram Bot API (Free • Automated)'),
+        ('share_link', 'Telegram Quick Share Link (t.me/share)'),
+    ]
+
+    user = models.OneToOneField(U, on_delete=models.CASCADE, related_name='telegram_config')
+    provider = models.CharField(max_length=20, choices=PROVIDERS, default='bot_api')
+    bot_token = models.CharField(max_length=255, blank=True, default='')
+    chat_id = models.CharField(max_length=64, blank=True, default='')
+    disable_notification = models.BooleanField(default=False)
+
+    def __str__(self):
+        return f"TelegramConfig({self.user}, {self.provider})"
+
+
+class ReportDeliveryLog(models.Model):
+    """Audit log for Email and Telegram weekly summary sends and dry runs."""
+    CHANNELS = [
+        ('email', 'Email'),
+        ('telegram', 'Telegram'),
+    ]
+    STATUSES = [
+        ('sent', 'Sent'),
+        ('failed', 'Failed'),
+        ('dry_run', 'Dry Run'),
+    ]
+
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='report_delivery_logs')
+    channel = models.CharField(max_length=20, choices=CHANNELS)
+    snapshot = models.ForeignKey(
+        WeeklyReportSnapshot, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='channel_delivery_logs',
+    )
+    week_slug = models.CharField(max_length=16, blank=True, default='')
+    provider = models.CharField(max_length=20)
+    recipient = models.CharField(max_length=255, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUSES)
+    detail = models.TextField(blank=True, default='')
+    message_preview = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ('-created_at', '-id')
+
+    def __str__(self):
+        return f"ReportDeliveryLog({self.channel}, {self.week_slug}, {self.provider}, {self.status})"

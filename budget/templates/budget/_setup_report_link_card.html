@@ -1,0 +1,38 @@
+<!-- Report Link Embedded in Digest -->
+<div class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+  <div class="min-w-0 flex-1">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        Report Link Included in Message
+      </span>
+      {% if report_links.share_url %}
+        <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+          Public Share Snapshot Link
+        </span>
+      {% else %}
+        <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300">
+          Direct Report Link (Auto-switches to Share Link on send)
+        </span>
+      {% endif %}
+    </div>
+    <a
+      href="{{ report_links.report_url }}"
+      class="mt-1 block truncate text-xs sm:text-sm font-mono text-orange-600 dark:text-[#ff6b00] hover:underline"
+    >{{ report_links.report_url }}</a>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 shrink-0">
+    <button
+      type="button"
+      onclick="if(navigator.clipboard){var b=this;navigator.clipboard.writeText('{{ report_links.report_url|escapejs }}').then(function(){var t=b.textContent;b.textContent='Copied!';setTimeout(function(){b.textContent=t;},1500);});}"
+      class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+    >
+      Copy Report Link
+    </button>
+    <a
+      href="{{ report_links.report_url }}"
+      class="inline-flex items-center rounded-full border border-orange-500/35 bg-orange-500/10 px-3.5 py-1.5 text-xs font-semibold text-[#ea580c] dark:text-[#ff6b00] no-underline hover:bg-orange-500/20 transition-colors"
+    >
+      View Report &rarr;
+    </a>
+  </div>
+</div>

@@ -1,16 +1,19 @@
 import calendar
 import json
-from datetime import date
+from datetime import date, time as dt_time
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError
 from django.db.models import Sum
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -20,8 +23,19 @@ from django.views.decorators.http import require_POST
 from .excel import build_xlsx
 from .models import (
     Account, Budget, BudgetCategory, BudgetGroupCategory, BudgetItem,
-    Debt, SpentCategory, Transaction, total
+    Debt, EmailConfig, ReportDeliveryLog, SpentCategory, TelegramConfig,
+    Transaction, WeeklyReportSnapshot, WhatsAppConfig, WhatsAppDeliveryLog,
+    total,
 )
+from .notifications import (
+    build_report_links, build_report_url, build_telegram_share_url,
+    create_or_refresh_snapshot, format_weekly_email_html,
+    format_weekly_email_subject, format_weekly_email_text,
+    format_weekly_telegram_message, get_or_create_email_config,
+    get_or_create_telegram_config, get_or_create_whatsapp_config,
+    send_email_report, send_telegram_message,
+)
+from .reporting import compute_weekly_executive_summary, parse_week_spec
 from .services import (
     build_categories_template_sheets, compute_account_insights,
     compute_budget_category_actual, compute_debt_analysis, compute_summary,
@@ -29,11 +43,16 @@ from .services import (
     resolve_default_account, resolve_or_register_debtor_account,
 )
 from .templatetags.budget_extras import ACCOUNT_KINDS_META
+from .whatsapp import (
+    build_wa_me_url, format_weekly_whatsapp_message,
+    normalize_e164, send_whatsapp_message,
+)
 
 NAV_TABS = [
     {'id': 'today', 'url_name': 'today', 'label': "Today's Spends"},
     {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
     {'id': 'dashboard', 'url_name': 'dashboard', 'label': 'Dashboard'},
+    {'id': 'reports', 'url_name': 'weekly_report', 'label': 'Weekly Summary'},
     {'id': 'accounts', 'url_name': 'accounts', 'label': 'Accounts'},
     {'id': 'budget', 'url_name': 'budget', 'label': 'Budget Plan'},
     {'id': 'debts', 'url_name': 'debts', 'label': 'Debts'},
@@ -1829,6 +1848,7 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 def setup_view(request):
     ctx = {
         **_base_context('setup'),
+        'setup_tab': 'categories',
         'groups_count': BudgetGroupCategory.objects.filter(user=request.user).count(),
         'budget_cats_count': BudgetCategory.objects.filter(user=request.user).count(),
         'spent_cats_count': SpentCategory.objects.filter(user=request.user).count(),
@@ -1836,6 +1856,583 @@ def setup_view(request):
         'upload_errors': request.session.pop('setup_upload_errors', None),
     }
     return render(request, 'budget/setup.html', ctx)
+
+
+def _parse_and_apply_digest_schedule(request, config):
+    """Validate and apply shared schedule, timezone, and report-link settings onto a channel config."""
+    try:
+        delivery_day = int(request.POST.get('delivery_day', config.delivery_day))
+        if not (0 <= delivery_day <= 6):
+            raise ValueError
+    except (ValueError, TypeError):
+        messages.error(request, 'Invalid delivery day selected.')
+        return False
+
+    raw_time = (request.POST.get('delivery_time') or '').strip()
+    delivery_time = config.delivery_time
+    if raw_time:
+        try:
+            parts = [int(p) for p in raw_time.split(':')]
+            delivery_time = dt_time(parts[0], parts[1])
+        except (ValueError, IndexError, TypeError):
+            messages.error(request, 'Please provide a valid delivery time (HH:MM).')
+            return False
+
+    tz_name = (request.POST.get('timezone_name') or 'Africa/Nairobi').strip()
+    try:
+        ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        messages.error(request, f'Unknown timezone "{tz_name}". Example: Africa/Nairobi.')
+        return False
+
+    base_url = (request.POST.get('base_url') or '').strip()
+    if base_url and not (base_url.startswith('http://') or base_url.startswith('https://')):
+        messages.error(request, 'Base URL must start with http:// or https://.')
+        return False
+
+    config.is_enabled = request.POST.get('is_enabled') == 'on'
+    config.delivery_day = delivery_day
+    config.delivery_time = delivery_time
+    config.timezone_name = tz_name
+    config.include_share_link = request.POST.get('include_share_link') == 'on'
+    config.auto_snapshot_on_send = request.POST.get('auto_snapshot_on_send') == 'on'
+    config.base_url = base_url
+    return True
+
+
+@login_required
+def setup_whatsapp_view(request):
+    config = get_or_create_whatsapp_config(request.user)
+    summary = compute_weekly_executive_summary(request.user)
+    report_links = build_report_links(
+        request.user, summary, config=config, request=request, create_snapshot=False
+    )
+    report_url = report_links['report_url']
+    preview_text = format_weekly_whatsapp_message(summary, report_url=report_url)
+    wa_me_url = build_wa_me_url(config.recipient_number, preview_text)
+    logs = list(WhatsAppDeliveryLog.objects.filter(user=request.user)[:12])
+
+    ctx = {
+        **_base_context('setup'),
+        'setup_tab': 'whatsapp',
+        'config': config,
+        'provider_choices': WhatsAppConfig.PROVIDERS,
+        'weekday_choices': WhatsAppConfig.WEEKDAYS,
+        'has_meta_token': bool(config.meta_access_token),
+        'has_twilio_token': bool(config.twilio_auth_token),
+        'has_webhook_token': bool(config.webhook_auth_token),
+        'preview_summary': summary,
+        'preview_text': preview_text,
+        'report_links': report_links,
+        'wa_me_url': wa_me_url,
+        'logs': logs,
+        'last_wa_me_url': request.session.pop('setup_wa_me_url', ''),
+    }
+    return render(request, 'budget/setup_whatsapp.html', ctx)
+
+
+@login_required
+@require_POST
+def setup_whatsapp_save(request):
+    config = get_or_create_whatsapp_config(request.user)
+
+    provider = (request.POST.get('provider') or 'wa_me').strip()
+    valid_providers = {k for k, _ in WhatsAppConfig.PROVIDERS}
+    if provider not in valid_providers:
+        provider = 'wa_me'
+
+    raw_phone = (request.POST.get('recipient_number') or '').strip()
+    normalized_phone = normalize_e164(raw_phone) if raw_phone else ''
+    if raw_phone and not normalized_phone:
+        messages.error(request, 'Please enter a valid WhatsApp recipient number (e.g. +254712345678).')
+        return redirect('setup_whatsapp')
+
+    if not _parse_and_apply_digest_schedule(request, config):
+        return redirect('setup_whatsapp')
+
+    webhook_url = (request.POST.get('webhook_url') or '').strip()
+    if webhook_url and not (webhook_url.startswith('http://') or webhook_url.startswith('https://')):
+        messages.error(request, 'Webhook URL must start with http:// or https://.')
+        return redirect('setup_whatsapp')
+
+    config.provider = provider
+    config.recipient_number = normalized_phone
+
+    config.meta_phone_number_id = (request.POST.get('meta_phone_number_id') or '').strip()
+    config.meta_template_name = (request.POST.get('meta_template_name') or '').strip()
+    config.meta_template_language = (request.POST.get('meta_template_language') or 'en').strip() or 'en'
+    if request.POST.get('clear_meta_token') == 'on':
+        config.meta_access_token = ''
+    elif (request.POST.get('meta_access_token') or '').strip():
+        config.meta_access_token = request.POST['meta_access_token'].strip()
+
+    config.twilio_account_sid = (request.POST.get('twilio_account_sid') or '').strip()
+    config.twilio_from_number = (request.POST.get('twilio_from_number') or '').strip()
+    if request.POST.get('clear_twilio_token') == 'on':
+        config.twilio_auth_token = ''
+    elif (request.POST.get('twilio_auth_token') or '').strip():
+        config.twilio_auth_token = request.POST['twilio_auth_token'].strip()
+
+    config.webhook_url = webhook_url
+    if request.POST.get('clear_webhook_token') == 'on':
+        config.webhook_auth_token = ''
+    elif (request.POST.get('webhook_auth_token') or '').strip():
+        config.webhook_auth_token = request.POST['webhook_auth_token'].strip()
+
+    config.save()
+    messages.success(request, 'WhatsApp settings saved.')
+    return redirect('setup_whatsapp')
+
+
+@login_required
+@require_POST
+def setup_whatsapp_test(request):
+    config = get_or_create_whatsapp_config(request.user)
+    week_param = (request.POST.get('week') or '').strip() or None
+    dry_run = request.POST.get('mode') == 'dry_run'
+
+    summary = compute_weekly_executive_summary(request.user, week_param)
+    report_url = build_report_url(
+        request.user, summary, config=config, request=request, create_snapshot=not dry_run
+    )
+    snapshot = (
+        create_or_refresh_snapshot(request.user, summary, report_url=report_url)
+        if (config.auto_snapshot_on_send and not dry_run)
+        else None
+    )
+    message_text = format_weekly_whatsapp_message(summary, report_url=report_url)
+
+    ok, detail, _ = send_whatsapp_message(
+        config,
+        message_text,
+        snapshot=snapshot,
+        week_slug=summary['week_slug'],
+        report_url=report_url,
+        dry_run=dry_run,
+    )
+    if dry_run:
+        messages.info(request, f"Dry run recorded for {summary['week_slug']}: {detail}")
+    elif ok:
+        if config.provider == 'wa_me':
+            request.session['setup_wa_me_url'] = detail
+            messages.success(request, f"WhatsApp Click-to-Chat link prepared for {summary['week_slug']}. Click 'Open WhatsApp Link' below.")
+        else:
+            messages.success(request, f"Test summary sent for {summary['week_slug']}: {detail}")
+    else:
+        messages.error(request, f"Test send failed: {detail}")
+    return redirect('setup_whatsapp')
+
+
+@login_required
+def setup_email_view(request):
+    config = get_or_create_email_config(request.user)
+    summary = compute_weekly_executive_summary(request.user)
+    report_links = build_report_links(
+        request.user, summary, config=config, request=request, create_snapshot=False
+    )
+    report_url = report_links['report_url']
+    email_subject = format_weekly_email_subject(summary)
+    preview_text = format_weekly_email_text(summary, report_url=report_url)
+    preview_html = format_weekly_email_html(summary, report_url=report_url)
+    logs = list(ReportDeliveryLog.objects.filter(user=request.user, channel='email')[:12])
+
+    ctx = {
+        **_base_context('setup'),
+        'setup_tab': 'email',
+        'config': config,
+        'provider_choices': EmailConfig.PROVIDERS,
+        'weekday_choices': EmailConfig.WEEKDAYS,
+        'has_smtp_password': bool(config.smtp_password),
+        'preview_summary': summary,
+        'email_subject': email_subject,
+        'preview_text': preview_text,
+        'preview_html': preview_html,
+        'report_links': report_links,
+        'logs': logs,
+    }
+    return render(request, 'budget/setup_email.html', ctx)
+
+
+@login_required
+@require_POST
+def setup_email_save(request):
+    config = get_or_create_email_config(request.user)
+
+    provider = (request.POST.get('provider') or 'gmail_smtp').strip()
+    valid_providers = {k for k, _ in EmailConfig.PROVIDERS}
+    if provider not in valid_providers:
+        provider = 'gmail_smtp'
+
+    recipient_email = (request.POST.get('recipient_email') or '').strip()
+    if recipient_email:
+        try:
+            validate_email(recipient_email)
+        except ValidationError:
+            messages.error(request, 'Please enter a valid recipient email address.')
+            return redirect('setup_email')
+
+    if not _parse_and_apply_digest_schedule(request, config):
+        return redirect('setup_email')
+
+    try:
+        smtp_port = int(request.POST.get('smtp_port') or 587)
+        if not (1 <= smtp_port <= 65535):
+            raise ValueError
+    except (ValueError, TypeError):
+        messages.error(request, 'SMTP port must be a number between 1 and 65535.')
+        return redirect('setup_email')
+
+    config.provider = provider
+    config.recipient_email = recipient_email
+    config.from_email = (request.POST.get('from_email') or '').strip()
+    if provider == 'gmail_smtp':
+        config.smtp_host = 'smtp.gmail.com'
+        config.smtp_port = 587
+        config.smtp_use_tls = True
+        config.smtp_use_ssl = False
+    else:
+        config.smtp_host = (request.POST.get('smtp_host') or '').strip() or 'smtp.gmail.com'
+        config.smtp_port = smtp_port
+        config.smtp_use_tls = request.POST.get('smtp_use_tls') == 'on'
+        config.smtp_use_ssl = request.POST.get('smtp_use_ssl') == 'on'
+    config.smtp_username = (request.POST.get('smtp_username') or '').strip()
+
+    if request.POST.get('clear_smtp_password') == 'on':
+        config.smtp_password = ''
+    elif (request.POST.get('smtp_password') or '').strip():
+        config.smtp_password = request.POST['smtp_password'].strip()
+
+    config.save()
+    messages.success(request, 'Email settings saved.')
+    return redirect('setup_email')
+
+
+@login_required
+@require_POST
+def setup_email_test(request):
+    config = get_or_create_email_config(request.user)
+    week_param = (request.POST.get('week') or '').strip() or None
+    dry_run = request.POST.get('mode') == 'dry_run'
+
+    summary = compute_weekly_executive_summary(request.user, week_param)
+    report_url = build_report_url(
+        request.user, summary, config=config, request=request, create_snapshot=not dry_run
+    )
+    snapshot = (
+        create_or_refresh_snapshot(request.user, summary, report_url=report_url)
+        if (config.auto_snapshot_on_send and not dry_run)
+        else None
+    )
+    ok, detail, _ = send_email_report(
+        config, summary, report_url=report_url, snapshot=snapshot, dry_run=dry_run
+    )
+    if dry_run:
+        messages.info(request, f"Email dry run recorded for {summary['week_slug']}: {detail}")
+    elif ok:
+        messages.success(request, f"Test email sent for {summary['week_slug']}: {detail}")
+    else:
+        messages.error(request, f"Test email failed: {detail}")
+    return redirect('setup_email')
+
+
+@login_required
+def setup_telegram_view(request):
+    config = get_or_create_telegram_config(request.user)
+    summary = compute_weekly_executive_summary(request.user)
+    report_links = build_report_links(
+        request.user, summary, config=config, request=request, create_snapshot=False
+    )
+    report_url = report_links['report_url']
+    preview_text = format_weekly_telegram_message(summary, report_url=report_url, html_mode=False)
+    t_me_url = build_telegram_share_url(preview_text, report_url=report_url)
+    logs = list(ReportDeliveryLog.objects.filter(user=request.user, channel='telegram')[:12])
+
+    ctx = {
+        **_base_context('setup'),
+        'setup_tab': 'telegram',
+        'config': config,
+        'provider_choices': TelegramConfig.PROVIDERS,
+        'weekday_choices': TelegramConfig.WEEKDAYS,
+        'has_bot_token': bool(config.bot_token),
+        'preview_summary': summary,
+        'preview_text': preview_text,
+        'report_links': report_links,
+        't_me_url': t_me_url,
+        'logs': logs,
+        'last_t_me_url': request.session.pop('setup_telegram_share_url', ''),
+    }
+    return render(request, 'budget/setup_telegram.html', ctx)
+
+
+@login_required
+@require_POST
+def setup_telegram_save(request):
+    config = get_or_create_telegram_config(request.user)
+
+    provider = (request.POST.get('provider') or 'bot_api').strip()
+    valid_providers = {k for k, _ in TelegramConfig.PROVIDERS}
+    if provider not in valid_providers:
+        provider = 'bot_api'
+
+    if not _parse_and_apply_digest_schedule(request, config):
+        return redirect('setup_telegram')
+
+    config.provider = provider
+    config.chat_id = (request.POST.get('chat_id') or '').strip()
+    config.disable_notification = request.POST.get('disable_notification') == 'on'
+
+    if request.POST.get('clear_bot_token') == 'on':
+        config.bot_token = ''
+    elif (request.POST.get('bot_token') or '').strip():
+        config.bot_token = request.POST['bot_token'].strip()
+
+    config.save()
+    messages.success(request, 'Telegram settings saved.')
+    return redirect('setup_telegram')
+
+
+@login_required
+@require_POST
+def setup_telegram_test(request):
+    config = get_or_create_telegram_config(request.user)
+    week_param = (request.POST.get('week') or '').strip() or None
+    dry_run = request.POST.get('mode') == 'dry_run'
+
+    summary = compute_weekly_executive_summary(request.user, week_param)
+    report_url = build_report_url(
+        request.user, summary, config=config, request=request, create_snapshot=not dry_run
+    )
+    snapshot = (
+        create_or_refresh_snapshot(request.user, summary, report_url=report_url)
+        if (config.auto_snapshot_on_send and not dry_run)
+        else None
+    )
+    ok, detail, _ = send_telegram_message(
+        config, summary, report_url=report_url, snapshot=snapshot, dry_run=dry_run
+    )
+    if dry_run:
+        messages.info(request, f"Telegram dry run recorded for {summary['week_slug']}: {detail}")
+    elif ok:
+        if config.provider == 'share_link':
+            request.session['setup_telegram_share_url'] = detail
+            messages.success(request, f"Telegram share link prepared for {summary['week_slug']}. Click 'Open Telegram Link' below.")
+        else:
+            messages.success(request, f"Test Telegram message sent for {summary['week_slug']}: {detail}")
+    else:
+        messages.error(request, f"Test Telegram send failed: {detail}")
+    return redirect('setup_telegram')
+
+
+# ---------------------------------------------------------------------------
+# Weekly Executive Summary & Shareable Snapshot Links
+# ---------------------------------------------------------------------------
+
+@login_required
+def weekly_report_view(request, week_slug=None):
+    week_param = week_slug or request.GET.get('week') or request.GET.get('date')
+    spec = parse_week_spec(week_param)
+    canonical_slug = spec['week_slug']
+
+    snapshot = WeeklyReportSnapshot.objects.filter(
+        user=request.user, week_slug=canonical_slug
+    ).first()
+
+    view_mode = (request.GET.get('view') or '').strip().lower()
+    use_snapshot = bool(snapshot and view_mode != 'live')
+
+    if use_snapshot:
+        summary = snapshot.payload
+    else:
+        summary = compute_weekly_executive_summary(request.user, canonical_slug)
+
+    wa_config = get_or_create_whatsapp_config(request.user)
+    email_config = get_or_create_email_config(request.user)
+    telegram_config = get_or_create_telegram_config(request.user)
+
+    direct_url = request.build_absolute_uri(
+        reverse('weekly_report_detail', kwargs={'week_slug': canonical_slug})
+    )
+    share_url = ''
+    if snapshot and snapshot.is_share_active:
+        share_url = request.build_absolute_uri(
+            reverse('weekly_report_shared', kwargs={'token': snapshot.share_token})
+        )
+    report_link = share_url or direct_url
+    whatsapp_message = format_weekly_whatsapp_message(summary, report_url=report_link)
+    wa_me_url = build_wa_me_url(wa_config.recipient_number, whatsapp_message)
+    email_subject = format_weekly_email_subject(summary)
+    email_message = format_weekly_email_text(summary, report_url=report_link)
+    telegram_message = format_weekly_telegram_message(summary, report_url=report_link, html_mode=False)
+    telegram_share_url = build_telegram_share_url(telegram_message, report_url=report_link)
+
+    recent_snapshots = list(
+        WeeklyReportSnapshot.objects.filter(user=request.user).order_by('-week_start')[:8]
+    )
+
+    ctx = {
+        **_base_context('reports'),
+        'summary': summary,
+        'snapshot': snapshot,
+        'is_snapshot_view': use_snapshot,
+        'direct_url': direct_url,
+        'share_url': share_url,
+        'report_link': report_link,
+        'wa_config': wa_config,
+        'email_config': email_config,
+        'telegram_config': telegram_config,
+        'whatsapp_message': whatsapp_message,
+        'email_subject': email_subject,
+        'email_message': email_message,
+        'telegram_message': telegram_message,
+        'wa_me_url': wa_me_url,
+        'telegram_share_url': telegram_share_url,
+        'recent_snapshots': recent_snapshots,
+        'generated_wa_me_url': request.session.pop('weekly_wa_me_url', ''),
+        'generated_telegram_share_url': request.session.pop('weekly_telegram_share_url', ''),
+    }
+    return render(request, 'budget/weekly_report.html', ctx)
+
+
+def weekly_report_shared_view(request, token):
+    snapshot = WeeklyReportSnapshot.objects.filter(
+        share_token=token, is_share_active=True
+    ).select_related('user').first()
+    if not snapshot:
+        raise Http404('This weekly summary link is invalid or has been revoked.')
+
+    ctx = {
+        'currency': getattr(settings, 'CURRENCY', 'KES'),
+        'summary': snapshot.payload,
+        'snapshot': snapshot,
+        'owner_name': snapshot.user.username,
+    }
+    return render(request, 'budget/weekly_report_shared.html', ctx)
+
+
+@login_required
+@require_POST
+def weekly_report_snapshot_action(request):
+    week_param = (request.POST.get('week') or '').strip()
+    action = (request.POST.get('action') or 'save').strip()
+    spec = parse_week_spec(week_param)
+    slug = spec['week_slug']
+
+    if action == 'save':
+        summary = compute_weekly_executive_summary(request.user, slug)
+        snapshot = create_or_refresh_snapshot(request.user, summary)
+        share_url = request.build_absolute_uri(
+            reverse('weekly_report_shared', kwargs={'token': snapshot.share_token})
+        )
+        snapshot.whatsapp_text = format_weekly_whatsapp_message(summary, report_url=share_url)
+        snapshot.save(update_fields=['whatsapp_text', 'updated_at'])
+        messages.success(request, f'Saved snapshot for {slug}.')
+    elif action == 'rotate':
+        snapshot = WeeklyReportSnapshot.objects.filter(user=request.user, week_slug=slug).first()
+        if not snapshot:
+            summary = compute_weekly_executive_summary(request.user, slug)
+            snapshot = create_or_refresh_snapshot(request.user, summary)
+        else:
+            snapshot.rotate_token()
+        messages.success(request, f'Generated a new share link for {slug}; the previous link is revoked.')
+    elif action == 'toggle_share':
+        snapshot = get_object_or_404(WeeklyReportSnapshot, user=request.user, week_slug=slug)
+        snapshot.is_share_active = not snapshot.is_share_active
+        snapshot.save(update_fields=['is_share_active', 'updated_at'])
+        state = 'enabled' if snapshot.is_share_active else 'revoked'
+        messages.success(request, f'Share link {state} for {slug}.')
+
+    return redirect('weekly_report_detail', week_slug=slug)
+
+
+def _prepare_report_dispatch(request, config, week_param):
+    """Compute weekly summary, resolve report link, and refresh snapshot if enabled."""
+    spec = parse_week_spec(week_param)
+    slug = spec['week_slug']
+    summary = compute_weekly_executive_summary(request.user, slug)
+    report_url = build_report_url(request.user, summary, config=config, request=request)
+    snapshot = (
+        create_or_refresh_snapshot(request.user, summary, report_url=report_url)
+        if config.auto_snapshot_on_send
+        else WeeklyReportSnapshot.objects.filter(user=request.user, week_slug=slug).first()
+    )
+    return slug, summary, report_url, snapshot
+
+
+@login_required
+@require_POST
+def weekly_report_send_whatsapp(request):
+    config = get_or_create_whatsapp_config(request.user)
+    slug, summary, report_url, snapshot = _prepare_report_dispatch(
+        request, config, (request.POST.get('week') or '').strip()
+    )
+    message_text = format_weekly_whatsapp_message(summary, report_url=report_url)
+
+    ok, detail, _ = send_whatsapp_message(
+        config,
+        message_text,
+        snapshot=snapshot,
+        week_slug=slug,
+        report_url=report_url,
+        dry_run=False,
+    )
+    if ok:
+        if config.provider == 'wa_me':
+            request.session['weekly_wa_me_url'] = detail
+            messages.success(
+                request,
+                f"WhatsApp summary link ready for {slug}. Click 'Open in WhatsApp' to send.",
+            )
+        else:
+            messages.success(request, f"Weekly summary for {slug} sent via WhatsApp ({config.get_provider_display()}).")
+    else:
+        messages.error(request, f"Failed to send WhatsApp summary: {detail}")
+
+    return redirect('weekly_report_detail', week_slug=slug)
+
+
+@login_required
+@require_POST
+def weekly_report_send_email(request):
+    config = get_or_create_email_config(request.user)
+    slug, summary, report_url, snapshot = _prepare_report_dispatch(
+        request, config, (request.POST.get('week') or '').strip()
+    )
+
+    ok, detail, _ = send_email_report(
+        config, summary, report_url=report_url, snapshot=snapshot, dry_run=False
+    )
+    if ok:
+        messages.success(request, f"Weekly summary for {slug} sent via Email: {detail}")
+    else:
+        messages.error(request, f"Failed to send Email summary: {detail}")
+
+    return redirect('weekly_report_detail', week_slug=slug)
+
+
+@login_required
+@require_POST
+def weekly_report_send_telegram(request):
+    config = get_or_create_telegram_config(request.user)
+    slug, summary, report_url, snapshot = _prepare_report_dispatch(
+        request, config, (request.POST.get('week') or '').strip()
+    )
+
+    ok, detail, _ = send_telegram_message(
+        config, summary, report_url=report_url, snapshot=snapshot, dry_run=False
+    )
+    if ok:
+        if config.provider == 'share_link':
+            request.session['weekly_telegram_share_url'] = detail
+            messages.success(
+                request,
+                f"Telegram share link ready for {slug}. Click 'Open in Telegram' to send.",
+            )
+        else:
+            messages.success(request, f"Weekly summary for {slug} sent via Telegram: {detail}")
+    else:
+        messages.error(request, f"Failed to send Telegram summary: {detail}")
+
+    return redirect('weekly_report_detail', week_slug=slug)
 
 
 @login_required

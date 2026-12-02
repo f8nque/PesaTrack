@@ -1,0 +1,386 @@
+{% load budget_extras %}
+
+<div class="space-y-6">
+  {% if summary.is_zero_spend %}
+    <div class="rounded-[12px] border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-800 dark:text-sky-200">
+      No expense transactions were recorded during <strong>{{ summary.week_label }}</strong> ({{ summary.week_slug }}).
+    </div>
+  {% endif %}
+
+  <!-- 1. Headline KPIs -->
+  <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        Spent This Week
+      </span>
+      <strong class="mt-1 block text-2xl font-bold text-orange-600 dark:text-[#ff6b00]">
+        {{ summary.kpis.week_spend|money }}
+      </strong>
+      <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+        {{ summary.kpis.week_daily_avg|money }}/day &bull; {{ summary.kpis.week_tx_count }} txn{{ summary.kpis.week_tx_count|pluralize }}
+      </span>
+    </div>
+
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        Cycle Cumulative Spend
+      </span>
+      {% if summary.budget %}
+        <strong class="mt-1 block text-2xl font-bold text-slate-900 dark:text-slate-50">
+          {{ summary.budget.cycle_spent|money }}
+        </strong>
+        <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+          of {{ summary.budget.budget_cap|money }} ({{ summary.burn.budget_used_pct }}%)
+        </span>
+      {% else %}
+        <strong class="mt-1 block text-2xl font-bold text-slate-500 dark:text-slate-400">&mdash;</strong>
+        <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">No overlapping budget cycle</span>
+      {% endif %}
+    </div>
+
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        Remaining Budget
+      </span>
+      {% if summary.budget %}
+        <strong class="mt-1 block text-2xl font-bold {% if summary.budget.remaining_budget < 0 %}text-red-600 dark:text-red-400{% else %}text-emerald-600 dark:text-emerald-400{% endif %}">
+          {{ summary.budget.remaining_budget|money }}
+        </strong>
+        <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+          Unallocated buffer: {{ summary.budget.unallocated_amount|money }}
+        </span>
+      {% else %}
+        <strong class="mt-1 block text-2xl font-bold text-slate-500 dark:text-slate-400">&mdash;</strong>
+        <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">Set a budget in Budget Plan</span>
+      {% endif %}
+    </div>
+
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-xs font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+        Liquid Cash Available
+      </span>
+      <strong class="mt-1 block text-2xl font-bold text-slate-900 dark:text-slate-50">
+        {{ summary.accounts_summary.liquid_balance|money }}
+      </strong>
+      <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">
+        Pots: {{ summary.accounts_summary.pots_balance|money }} &bull; Week income: {{ summary.kpis.week_income|money }}
+      </span>
+    </div>
+  </section>
+
+  <!-- 2. Burn Rate vs. Time Pace & Cycle Split -->
+  {% if summary.budget %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">
+            Burn Rate vs. Time Pace
+          </h2>
+          <p class="mt-0.5 mb-0 text-xs text-slate-500 dark:text-slate-400">
+            Active Cycle: <strong>{{ summary.budget.name }}</strong> ({{ summary.budget.period_label }})
+            &bull; Day {{ summary.burn.elapsed_days }} of {{ summary.burn.cycle_total_days }}
+            ({{ summary.burn.remaining_days }} day{{ summary.burn.remaining_days|pluralize }} left)
+          </p>
+        </div>
+
+        <span class="inline-flex items-center rounded-full px-3 py-1 text-xs font-bold
+          {% if summary.burn.pace_status == 'ahead' %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30
+          {% elif summary.burn.pace_status == 'on_track' %}bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30
+          {% elif summary.burn.pace_status == 'behind' or summary.burn.pace_status == 'over_budget' %}bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30
+          {% else %}bg-slate-500/15 text-slate-600 dark:text-slate-300 border border-slate-500/30{% endif %}">
+          {{ summary.burn.pace_label }}
+        </span>
+      </div>
+
+      <!-- Dual Pace Bars -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-slate-700 dark:text-slate-300">Budget Consumed</span>
+            <span class="font-bold text-slate-900 dark:text-slate-50">{{ summary.burn.budget_used_pct }}%</span>
+          </div>
+          <div class="h-2.5 w-full overflow-hidden rounded-full border border-slate-200 dark:border-[#233144] bg-slate-100 dark:bg-[#0f1622]">
+            <div
+              class="h-full {% if summary.burn.pace_status == 'behind' or summary.burn.pace_status == 'over_budget' %}bg-red-600 dark:bg-red-400{% else %}bg-[#ea580c] dark:bg-[#ff6b00]{% endif %}"
+              style="width: {% if summary.burn.budget_used_pct > 100 %}100{% else %}{{ summary.burn.budget_used_pct }}{% endif %}%;"
+            ></div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-slate-700 dark:text-slate-300">Cycle Time Elapsed</span>
+            <span class="font-bold text-slate-900 dark:text-slate-50">{{ summary.burn.time_elapsed_pct }}%</span>
+          </div>
+          <div class="h-2.5 w-full overflow-hidden rounded-full border border-slate-200 dark:border-[#233144] bg-slate-100 dark:bg-[#0f1622]">
+            <div
+              class="h-full bg-sky-600 dark:bg-sky-400"
+              style="width: {{ summary.burn.time_elapsed_pct }}%;"
+            ></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Burn Metrics Grid -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+          <span class="block text-[11px] font-semibold uppercase text-slate-400 dark:text-slate-500">Actual Burn</span>
+          <strong class="mt-0.5 block text-sm font-bold text-slate-900 dark:text-slate-50">{{ summary.burn.actual_daily_burn|money }}/day</strong>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400">{{ summary.burn.actual_weekly_burn|money }}/wk</span>
+        </div>
+
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+          <span class="block text-[11px] font-semibold uppercase text-slate-400 dark:text-slate-500">Target Burn</span>
+          <strong class="mt-0.5 block text-sm font-bold text-slate-900 dark:text-slate-50">{{ summary.burn.target_daily_burn|money }}/day</strong>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400">{{ summary.burn.target_weekly_burn|money }}/wk</span>
+        </div>
+
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+          <span class="block text-[11px] font-semibold uppercase text-slate-400 dark:text-slate-500">Projected End</span>
+          <strong class="mt-0.5 block text-sm font-bold {% if summary.burn.projected_variance < 0 %}text-red-600 dark:text-red-400{% else %}text-emerald-600 dark:text-emerald-400{% endif %}">
+            {{ summary.burn.projected_total|money }}
+          </strong>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400">
+            {% if summary.burn.projected_variance >= 0 %}
+              {{ summary.burn.projected_variance|money }} under cap
+            {% else %}
+              {{ summary.burn.projected_variance|abs_val|money }} over cap
+            {% endif %}
+          </span>
+        </div>
+
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+          <span class="block text-[11px] font-semibold uppercase text-slate-400 dark:text-slate-500">Safe Daily Limit</span>
+          <strong class="mt-0.5 block text-sm font-bold text-slate-900 dark:text-slate-50">{{ summary.burn.safe_daily_remaining|money }}/day</strong>
+          <span class="text-[11px] text-slate-500 dark:text-slate-400">For remaining {{ summary.burn.remaining_days }}d</span>
+        </div>
+      </div>
+
+      {% if summary.cycle_splits %}
+        <div class="rounded-[10px] border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-1.5">
+          <div class="font-semibold text-amber-800 dark:text-amber-300">
+            Straddling Budget Period Breakdown
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {% for sp in summary.cycle_splits %}
+              <div class="flex items-center justify-between rounded-lg bg-white/70 dark:bg-[#16202c] px-3 py-1.5 border border-amber-500/20">
+                <span class="font-medium text-slate-800 dark:text-slate-200">
+                  {{ sp.budget_name }} ({{ sp.overlap_days }}d)
+                </span>
+                <strong class="text-slate-900 dark:text-slate-50">{{ sp.week_spend|money }}</strong>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  <!-- 3. Priority & Category Highlights -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <!-- Budget Groupings & At-Risk Items -->
+    <section class="lg:col-span-7 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Priority Groupings &amp; Budget Progress</h2>
+        {% if summary.at_risk_items %}
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400">
+            {{ summary.at_risk_items|length }} item{{ summary.at_risk_items|length|pluralize }} &ge; 80%
+          </span>
+        {% endif %}
+      </div>
+
+      {% if summary.at_risk_items %}
+        <div class="rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wide text-red-700 dark:text-red-300">
+            Nearing or Exceeding 100%
+          </div>
+          <div class="flex flex-wrap gap-2">
+            {% for item in summary.at_risk_items %}
+              <span class="inline-flex items-center gap-1.5 rounded-full bg-white dark:bg-[#16202c] border border-red-500/30 px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-100">
+                <span>{{ item.name }}</span>
+                <strong class="text-red-600 dark:text-red-400">{{ item.pct }}%</strong>
+              </span>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+
+      {% if not summary.grouping_blocks %}
+        <p class="m-0 text-sm text-slate-500 dark:text-slate-400">
+          No budget grouping allocations found for this period.
+        </p>
+      {% else %}
+        <div class="space-y-3">
+          {% for grp in summary.grouping_blocks %}
+            <div class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-orange-500/15 px-1.5 text-[11px] font-bold text-orange-700 dark:text-[#ff6b00]">
+                    P{{ grp.priority }}
+                  </span>
+                  <strong class="text-sm font-bold text-slate-900 dark:text-slate-50">{{ grp.name }}</strong>
+                </div>
+                <div class="text-xs text-slate-600 dark:text-slate-300">
+                  Week: <strong class="text-slate-900 dark:text-slate-50">{{ grp.week_actual|money }}</strong>
+                  &bull; Cycle: <strong>{{ grp.cycle_actual|money }}</strong> / {{ grp.planned|money }} ({{ grp.pct }}%)
+                </div>
+              </div>
+              <div class="h-2 w-full overflow-hidden rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c]">
+                <div
+                  class="h-full {% if grp.is_over %}bg-red-600 dark:bg-red-400{% else %}bg-[#ea580c] dark:bg-[#ff6b00]{% endif %}"
+                  style="width: {{ grp.bar_pct }}%;"
+                ></div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                {% for item in grp.items %}
+                  <div class="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#16202c] px-2.5 py-1.5 text-xs border border-slate-200/80 dark:border-[#233144]">
+                    <span class="truncate text-slate-700 dark:text-slate-200">{{ item.name }}</span>
+                    <span class="shrink-0 font-semibold {% if item.is_over %}text-red-600 dark:text-red-400{% else %}text-slate-800 dark:text-slate-100{% endif %}">
+                      {{ item.week_actual|money }} <span class="font-normal text-slate-400">({{ item.pct }}%)</span>
+                    </span>
+                  </div>
+                {% endfor %}
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </section>
+
+    <!-- Granular Spent Categories & Spikes -->
+    <section class="lg:col-span-5 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Top Spent Categories This Week</h2>
+        <p class="mt-0.5 mb-0 text-xs text-slate-500 dark:text-slate-400">
+          Granular Level 3 spending &amp; spikes vs. your prior 4-week weekly average.
+        </p>
+      </div>
+
+      {% if not summary.top_spent_categories %}
+        <p class="m-0 text-sm text-slate-500 dark:text-slate-400">
+          No categorised expenses recorded this week.
+        </p>
+      {% else %}
+        <div class="space-y-2">
+          {% for cat in summary.top_spent_categories %}
+            <div class="flex items-center justify-between gap-3 rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] px-3.5 py-2.5">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <strong class="text-sm font-semibold text-slate-900 dark:text-slate-50 truncate">{{ cat.name }}</strong>
+                  {% if cat.is_spike %}
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                      Spike {{ cat.spike_ratio }}x
+                    </span>
+                  {% endif %}
+                </div>
+                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {{ cat.budget_category }}{% if cat.prior_weekly_avg %} &bull; 4wk avg: {{ cat.prior_weekly_avg|money }}{% endif %}
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <strong class="block text-sm font-bold text-slate-900 dark:text-slate-50">{{ cat.amount|money }}</strong>
+                <span class="text-[11px] text-slate-500 dark:text-slate-400">{{ cat.share_pct }}%</span>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- 4. Payer Account Snapshot & 5. Audit Callouts -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <section class="lg:col-span-7 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Payer Account Snapshot</h2>
+        <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">
+          Net Total: {{ summary.accounts_summary.total_balance|money }}
+        </span>
+      </div>
+
+      {% if not summary.accounts %}
+        <p class="m-0 text-sm text-slate-500 dark:text-slate-400">No active accounts found.</p>
+      {% else %}
+        <div class="overflow-x-auto">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr class="border-b border-slate-200 dark:border-[#233144] text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                <th class="py-2 pr-3 font-semibold">Account</th>
+                <th class="py-2 px-3 font-semibold text-right">Week Outflow</th>
+                <th class="py-2 px-3 font-semibold text-right">Week Inflow</th>
+                <th class="py-2 pl-3 font-semibold text-right">Current Balance</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200/70 dark:divide-[#233144]">
+              {% for acct in summary.accounts %}
+                <tr>
+                  <td class="py-2.5 pr-3">
+                    <div class="flex items-center gap-1.5">
+                      <span>{{ acct.kind|kind_icon }}</span>
+                      <strong class="text-slate-900 dark:text-slate-50">{{ acct.name }}</strong>
+                      {% if acct.is_pot %}
+                        <span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-white/10 text-[10px]">Pot</span>
+                      {% endif %}
+                      {% if acct.is_low_balance %}
+                        <span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 text-[10px] font-bold">Low</span>
+                      {% endif %}
+                    </div>
+                  </td>
+                  <td class="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300">{{ acct.week_outflow|money }}</td>
+                  <td class="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-400">{{ acct.week_inflow|money }}</td>
+                  <td class="py-2.5 pl-3 text-right font-bold text-slate-900 dark:text-slate-50">{{ acct.balance|money }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="lg:col-span-5 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Audit &amp; Exception Callouts</h2>
+
+      {% if not summary.audit.callouts and summary.audit.deactivated_count == 0 %}
+        <div class="rounded-[10px] border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-700 dark:text-emerald-300">
+          All clear! No uncategorised expenses, balance adjustments, or unlinked fees this week.
+        </div>
+      {% else %}
+        <ul class="m-0 pl-4 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+          {% for note in summary.audit.callouts %}
+            <li>{{ note }}</li>
+          {% endfor %}
+          {% if summary.audit.deactivated_count %}
+            <li>{{ summary.audit.deactivated_count }} deactivated transaction(s) excluded from totals</li>
+          {% endif %}
+        </ul>
+
+        {% if summary.audit.budget_edits %}
+          <div class="pt-2 border-t border-slate-200 dark:border-[#233144] space-y-1.5">
+            <div class="text-xs font-semibold text-slate-700 dark:text-slate-200">Budget Allocation Reasons / Updates</div>
+            {% for ed in summary.audit.budget_edits %}
+              <div class="rounded-lg bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs border border-slate-200 dark:border-[#233144]">
+                <div class="font-semibold text-slate-800 dark:text-slate-100">{{ ed.category_name }} ({{ ed.amount|money }})</div>
+                <div class="text-slate-500 dark:text-slate-400">{{ ed.reason }}</div>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% if summary.audit.adjustment_items %}
+          <div class="pt-2 border-t border-slate-200 dark:border-[#233144] space-y-1.5">
+            <div class="text-xs font-semibold text-slate-700 dark:text-slate-200">Financial Adjustments</div>
+            {% for adj in summary.audit.adjustment_items %}
+              <div class="rounded-lg bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs border border-slate-200 dark:border-[#233144]">
+                <div class="flex justify-between gap-2">
+                  <strong class="text-slate-800 dark:text-slate-100">{{ adj.account }} ({{ adj.adjustment_type }})</strong>
+                  <span>{{ adj.amount|money }}</span>
+                </div>
+                <div class="text-slate-500 dark:text-slate-400">{{ adj.description }}</div>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% endif %}
+    </section>
+  </div>
+</div>

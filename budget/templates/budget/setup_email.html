@@ -1,0 +1,325 @@
+{% extends "budget/base.html" %}
+
+{% block title %}Setup &bull; Email — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- Header -->
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="m-0 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Setup &bull; Email
+        </h1>
+        <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+          Free Automated Delivery
+        </span>
+      </div>
+      <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400">
+        Send the Weekly Executive Summary to Gmail or any email inbox at zero cost, with a direct report link and HTML summary.
+      </p>
+    </div>
+
+    <a
+      href="{% url 'weekly_report' %}"
+      class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+    >
+      Open Weekly Summary &rarr;
+    </a>
+  </div>
+
+  {% include "budget/_setup_tabs.html" %}
+
+  {% include "budget/_setup_report_link_card.html" %}
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <!-- Settings Form -->
+    <form
+      method="post"
+      action="{% url 'setup_email_save' %}"
+      class="lg:col-span-7 m-0 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 sm:p-6 shadow-sm space-y-5"
+    >
+      {% csrf_token %}
+
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#233144] pb-4">
+        <div>
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Email Delivery Configuration</h2>
+          <p class="mt-0.5 mb-0 text-xs text-slate-500 dark:text-slate-400">
+            Configure Gmail SMTP (App Password), custom SMTP, or the app default mailer.
+          </p>
+        </div>
+
+        <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            name="is_enabled"
+            {% if config.is_enabled %}checked{% endif %}
+            class="h-4 w-4 accent-[#ea580c] dark:accent-[#ff6b00] rounded cursor-pointer"
+          />
+          <span class="text-sm font-semibold text-slate-800 dark:text-slate-100">Enable Weekly Email</span>
+        </label>
+      </div>
+
+      <!-- Provider & Recipient -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label for="id_email_provider" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            Email Provider
+          </label>
+          <select
+            id="id_email_provider"
+            name="provider"
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          >
+            {% for val, label in provider_choices %}
+              <option value="{{ val }}" {% if config.provider == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div>
+          <label for="id_recipient_email" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            Recipient Email Address
+          </label>
+          <input
+            id="id_recipient_email"
+            type="email"
+            name="recipient_email"
+            value="{{ config.recipient_email }}"
+            placeholder="you@gmail.com"
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          />
+        </div>
+
+        <div class="sm:col-span-2">
+          <label for="id_from_email" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            From Name / Email (Optional)
+          </label>
+          <input
+            id="id_from_email"
+            type="text"
+            name="from_email"
+            value="{{ config.from_email }}"
+            placeholder="Pesa Track <you@gmail.com>"
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          />
+        </div>
+      </div>
+
+      {% include "budget/_setup_digest_schedule_fields.html" %}
+
+      <!-- Gmail / SMTP Credentials Panel -->
+      <div id="panel-gmail-guide" data-email-panel="gmail_smtp" class="rounded-[12px] border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs text-emerald-800 dark:text-emerald-200 space-y-1">
+        <div class="font-semibold">Using Gmail for Free (smtp.gmail.com:587 TLS)</div>
+        <p class="m-0">
+          Turn on 2-Step Verification on your Google Account, create a 16-character <strong>App Password</strong> under Google Account &rarr; Security &rarr; App Passwords, and enter your Gmail address + App Password below.
+        </p>
+      </div>
+
+      <div id="panel-smtp-creds" data-email-panel="smtp_creds" class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-4 space-y-3">
+        <div class="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+          SMTP Authentication
+        </div>
+
+        <div id="panel-custom-smtp-host" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label for="id_smtp_host" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">SMTP Host</label>
+            <input
+              id="id_smtp_host"
+              type="text"
+              name="smtp_host"
+              value="{{ config.smtp_host }}"
+              placeholder="smtp.gmail.com"
+              class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+            />
+          </div>
+          <div>
+            <label for="id_smtp_port" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Port</label>
+            <input
+              id="id_smtp_port"
+              type="number"
+              name="smtp_port"
+              value="{{ config.smtp_port }}"
+              placeholder="587"
+              class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+            />
+          </div>
+          <div class="sm:col-span-3 flex flex-wrap items-center gap-4">
+            <label class="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input type="checkbox" name="smtp_use_tls" {% if config.smtp_use_tls %}checked{% endif %} class="accent-[#ea580c]" />
+              <span>Use STARTTLS (Port 587)</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input type="checkbox" name="smtp_use_ssl" {% if config.smtp_use_ssl %}checked{% endif %} class="accent-[#ea580c]" />
+              <span>Use SSL/TLS (Port 465)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="id_smtp_username" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">SMTP Username / Gmail Address</label>
+            <input
+              id="id_smtp_username"
+              type="text"
+              name="smtp_username"
+              value="{{ config.smtp_username }}"
+              placeholder="you@gmail.com"
+              class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+            />
+          </div>
+          <div>
+            <label for="id_smtp_password" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+              App Password / SMTP Password {% if has_smtp_password %}<span class="text-emerald-600 dark:text-emerald-400">(Saved)</span>{% endif %}
+            </label>
+            <input
+              id="id_smtp_password"
+              type="password"
+              name="smtp_password"
+              value=""
+              autocomplete="new-password"
+              placeholder="{% if has_smtp_password %}Leave blank to keep saved password{% else %}16-char Google App Password{% endif %}"
+              class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+            />
+            {% if has_smtp_password %}
+              <label class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                <input type="checkbox" name="clear_smtp_password" class="accent-red-500" />
+                <span>Clear saved password</span>
+              </label>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-django-default" data-email-panel="django_default" class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-4 text-xs text-slate-600 dark:text-slate-400 space-y-1">
+        <div class="font-semibold text-slate-800 dark:text-slate-200">App Default Mailer</div>
+        <p class="m-0">
+          Uses Django's configured <code>MAILERS['default']</code> backend (currently prints to server console in local development).
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-[#233144]">
+        <div class="text-xs text-slate-500 dark:text-slate-400">
+          {% if config.last_sent_at %}
+            Last sent: {{ config.last_sent_at|date:"M j, Y H:i" }} ({{ config.last_status }})
+          {% else %}
+            No emails sent yet.
+          {% endif %}
+        </div>
+        <button
+          type="submit"
+          class="inline-flex items-center justify-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer transition-colors"
+        >
+          Save Email Settings
+        </button>
+      </div>
+    </form>
+
+    <!-- Preview & Test Column -->
+    <div class="lg:col-span-5 space-y-5">
+      <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+        <div>
+          <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Email Preview &amp; Test</h2>
+          <p class="m-0 text-xs text-slate-500 dark:text-slate-400">
+            Week {{ preview_summary.week_slug }} ({{ preview_summary.week_label }})
+          </p>
+          <div class="mt-2 rounded-lg border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs text-slate-700 dark:text-slate-200">
+            <strong>Subject:</strong> {{ email_subject }}
+          </div>
+        </div>
+
+        <pre class="m-0 whitespace-pre-wrap break-words rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-mono max-h-[340px] overflow-y-auto">{{ preview_text }}</pre>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <form method="post" action="{% url 'setup_email_test' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ preview_summary.week_slug }}" />
+            <input type="hidden" name="mode" value="send" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2 text-xs font-semibold text-white cursor-pointer transition-colors"
+            >
+              Send Test Email
+            </button>
+          </form>
+
+          <form method="post" action="{% url 'setup_email_test' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ preview_summary.week_slug }}" />
+            <input type="hidden" name="mode" value="dry_run" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+            >
+              Log Dry Run
+            </button>
+          </form>
+        </div>
+
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3 text-xs text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Scheduled Automation (Cron / Beat)</div>
+          <code class="block text-[11px] text-orange-700 dark:text-orange-300 break-all">
+            python manage.py send_weekly_report --channel email
+          </code>
+          <span class="block mt-1 text-[11px]">
+            Supports <code>--dry-run</code>, <code>--week {{ preview_summary.week_slug }}</code>, and <code>--force</code>.
+          </span>
+        </div>
+      </section>
+
+      <!-- Recent Delivery Logs -->
+      <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+        <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Recent Email Logs</h2>
+        {% if not logs %}
+          <p class="m-0 text-xs text-slate-500 dark:text-slate-400">No email delivery attempts recorded yet.</p>
+        {% else %}
+          <div class="space-y-2">
+            {% for log in logs %}
+              <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-slate-800 dark:text-slate-200">
+                    {{ log.week_slug|default:"Manual" }} &bull; {{ log.provider }}
+                  </span>
+                  <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold {% if log.status == 'sent' %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-300{% elif log.status == 'failed' %}bg-red-500/15 text-red-700 dark:text-red-300{% else %}bg-sky-500/15 text-sky-700 dark:text-sky-300{% endif %}">
+                    {{ log.get_status_display }}
+                  </span>
+                </div>
+                <div class="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {{ log.created_at|date:"M j, Y H:i" }}{% if log.recipient %} &bull; {{ log.recipient }}{% endif %}
+                </div>
+                {% if log.detail %}
+                  <div class="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 break-words">{{ log.detail|truncatechars:140 }}</div>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var select = document.getElementById('id_email_provider');
+  if (!select) return;
+  var gmailGuide = document.getElementById('panel-gmail-guide');
+  var smtpCreds = document.getElementById('panel-smtp-creds');
+  var customHost = document.getElementById('panel-custom-smtp-host');
+  var defaultPanel = document.getElementById('panel-django-default');
+
+  function syncPanels() {
+    var val = select.value;
+    gmailGuide.classList.toggle('hidden', val !== 'gmail_smtp');
+    smtpCreds.classList.toggle('hidden', val === 'django_default');
+    customHost.classList.toggle('hidden', val !== 'custom_smtp');
+    defaultPanel.classList.toggle('hidden', val !== 'django_default');
+  }
+
+  select.addEventListener('change', syncPanels);
+  syncPanels();
+})();
+</script>
+{% endblock %}

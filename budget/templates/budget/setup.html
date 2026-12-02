@@ -15,13 +15,23 @@
       </p>
     </div>
 
-    <a
-      href="{% url 'categories' %}"
-      class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
-    >
-      View Categories
-    </a>
+    <div class="flex flex-wrap items-center gap-2">
+      <a
+        href="{% url 'weekly_report' %}"
+        class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+      >
+        Open Weekly Summary &rarr;
+      </a>
+      <a
+        href="{% url 'categories' %}"
+        class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+      >
+        View Categories
+      </a>
+    </div>
   </div>
+
+  {% include "budget/_setup_tabs.html" %}
 
   <!-- Current Category Counts -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">

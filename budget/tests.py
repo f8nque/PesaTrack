@@ -1559,3 +1559,527 @@ class TodayTransferFeeTests(TestCase):
         # Dashboard today_spent also captures the 25 + 13 = 38 fees
         summary = compute_summary(self.user, self.today.strftime('%Y-%m'))
         self.assertEqual(summary['today_spent'], 38.0)
+
+
+class WeeklyExecutiveSummaryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='execuser', password='password123')
+        self.client.force_login(self.user)
+
+    def test_parse_week_spec_variants(self):
+        from .reporting import parse_week_spec
+
+        ref = date(2026, 12, 2)  # Wednesday of 2026-W49
+        default_spec = parse_week_spec(None, reference_date=ref)
+        self.assertEqual(default_spec['week_slug'], '2026-W48')
+        self.assertEqual(default_spec['week_start'], date(2026, 11, 23))
+        self.assertEqual(default_spec['week_end'], date(2026, 11, 29))
+
+        cur_spec = parse_week_spec('current', reference_date=ref)
+        self.assertEqual(cur_spec['week_slug'], '2026-W49')
+        self.assertTrue(cur_spec['is_current_week'])
+
+        date_spec = parse_week_spec('2026-12-02', reference_date=ref)
+        self.assertEqual(date_spec['week_slug'], '2026-W49')
+        self.assertEqual(date_spec['week_start'], date(2026, 11, 30))
+        self.assertEqual(date_spec['week_end'], date(2026, 12, 6))
+
+    def test_cross_month_budget_burn_rate_spikes_and_audit(self):
+        from .reporting import compute_weekly_executive_summary
+
+        mpesa = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa',
+            opening_balance=Decimal('60000.00'), minimum_balance=Decimal('5000.00'), is_default=True,
+        )
+        grp1 = BudgetGroupCategory.objects.create(user=self.user, name='FAMILY & DEPENDANTS', priority=1)
+        grp2 = BudgetGroupCategory.objects.create(user=self.user, name='DAILY LIVING', priority=2)
+        bcat_school = BudgetCategory.objects.create(user=self.user, grouping=grp1, name='School Fees', category_type='needs')
+        bcat_food = BudgetCategory.objects.create(user=self.user, grouping=grp2, name='Groceries', category_type='needs')
+        scat_meat = SpentCategory.objects.create(user=self.user, budget_category=bcat_food, name='Meat')
+        scat_fees = SpentCategory.objects.create(user=self.user, budget_category=bcat_school, name='Tuition')
+
+        # Cross-month budget: Nov 27, 2026 – Dec 31, 2026 (35 days)
+        budget = Budget.objects.create(
+            user=self.user,
+            name='Dec Cycle',
+            start_date=date(2026, 11, 27),
+            end_date=date(2026, 12, 31),
+            allocated_amount=Decimal('70000.00'),
+        )
+        BudgetItem.objects.create(
+            budget=budget, budget_category=bcat_school, amount=Decimal('20000.00'),
+            reason='Adjusted mid-cycle for term trip',
+        )
+        BudgetItem.objects.create(budget=budget, budget_category=bcat_food, amount=Decimal('30000.00'))
+
+        # Prior 4-week baseline for Meat (1000/wk avg)
+        for idx in range(4):
+            Transaction.objects.create(
+                user=self.user, kind='expense', account=mpesa, spent_category=scat_meat,
+                amount=Decimal('1000.00'), transaction_date=date(2026, 11, 2) + timedelta(days=idx * 7),
+            )
+
+        # Target week 2026-W49 (Nov 30 – Dec 6, 2026)
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=mpesa, spent_category=scat_fees,
+            amount=Decimal('17000.00'), transaction_date=date(2026, 12, 1), description='Tuition balance',
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=mpesa, spent_category=scat_meat,
+            amount=Decimal('4500.00'), transaction_date=date(2026, 12, 2), description='Bulk meat',
+        )
+        # Uncategorised expense & adjustment in same week
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=mpesa,
+            amount=Decimal('600.00'), transaction_date=date(2026, 12, 3), description='Mystery spend',
+        )
+        Transaction.objects.create(
+            user=self.user, kind='adjustment', adjustment_type='debit', account=mpesa,
+            amount=Decimal('200.00'), transaction_date=date(2026, 12, 4), description='Reconcile',
+        )
+
+        summary = compute_weekly_executive_summary(
+            self.user, '2026-W49', reference_date=date(2026, 12, 10)
+        )
+        self.assertEqual(summary['kpis']['week_spend'], 22100.0)
+        self.assertEqual(summary['budget']['name'], 'Dec Cycle')
+        self.assertEqual(summary['budget']['unallocated_amount'], 20000.0)
+        self.assertEqual(summary['burn']['cycle_total_days'], 35)
+        self.assertEqual(summary['burn']['elapsed_days'], 10)  # Nov 27..Dec 6
+        self.assertEqual(summary['burn']['target_daily_burn'], 2000.0)
+        self.assertEqual(summary['burn']['actual_daily_burn'], 2210.0)
+        self.assertEqual(summary['at_risk_items'][0]['name'], 'School Fees')
+        self.assertGreaterEqual(summary['at_risk_items'][0]['pct'], 85.0)
+        self.assertTrue(any(c['name'] == 'Meat' and c['is_spike'] for c in summary['spike_categories']))
+        self.assertEqual(summary['audit']['uncategorised_count'], 1)
+        self.assertEqual(summary['audit']['adjustments_count'], 1)
+        self.assertEqual(summary['audit']['budget_edits_count'], 1)
+
+    def test_straddling_week_and_zero_spend_week(self):
+        from .reporting import compute_weekly_executive_summary
+
+        cash = Account.objects.create(
+            user=self.user, name='Cash', kind='cash', opening_balance=Decimal('20000.00'), is_default=True
+        )
+        b_nov = Budget.objects.create(
+            user=self.user, name='Nov Budget', start_date=date(2026, 11, 1), end_date=date(2026, 12, 1),
+            allocated_amount=Decimal('30000.00'),
+        )
+        b_dec = Budget.objects.create(
+            user=self.user, name='Dec Budget', start_date=date(2026, 12, 2), end_date=date(2026, 12, 31),
+            allocated_amount=Decimal('40000.00'),
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=cash, amount=Decimal('1200.00'),
+            transaction_date=date(2026, 11, 30), description='End of Nov',
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=cash, amount=Decimal('800.00'),
+            transaction_date=date(2026, 12, 3), description='Start of Dec',
+        )
+
+        straddle = compute_weekly_executive_summary(
+            self.user, '2026-W49', reference_date=date(2026, 12, 10)
+        )
+        self.assertEqual(len(straddle['cycle_splits']), 2)
+        self.assertEqual(straddle['cycle_splits'][0]['budget_id'], b_nov.id)
+        self.assertEqual(straddle['cycle_splits'][0]['week_spend'], 1200.0)
+        self.assertEqual(straddle['cycle_splits'][1]['budget_id'], b_dec.id)
+        self.assertEqual(straddle['cycle_splits'][1]['week_spend'], 800.0)
+
+        zero_wk = compute_weekly_executive_summary(
+            self.user, '2026-W45', reference_date=date(2026, 12, 10)
+        )
+        self.assertTrue(zero_wk['is_zero_spend'])
+        self.assertEqual(zero_wk['kpis']['week_spend'], 0.0)
+
+    def test_report_routes_snapshot_and_revocable_share_token(self):
+        from .models import WeeklyReportSnapshot
+
+        Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('15000.00'), is_default=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', amount=Decimal('500.00'),
+            transaction_date=date(2026, 12, 2), description='Snack',
+        )
+
+        res = self.client.get('/reports/weekly/2026-W49/')
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'Weekly Executive Summary')
+        self.assertContains(res, '2026-W49')
+
+        res_date = self.client.get('/reports/weekly/2026-12-02/')
+        self.assertEqual(res_date.status_code, 200)
+        self.assertContains(res_date, '2026-W49')
+
+        # Save snapshot
+        self.client.post('/reports/weekly/snapshot/', {'week': '2026-W49', 'action': 'save'})
+        snap = WeeklyReportSnapshot.objects.get(user=self.user, week_slug='2026-W49')
+        old_token = snap.share_token
+
+        # Anonymous access via share token works
+        self.client.logout()
+        res_shared = self.client.get(f'/reports/weekly/share/{old_token}/')
+        self.assertEqual(res_shared.status_code, 200)
+        self.assertContains(res_shared, 'Read-Only Shared Snapshot')
+
+        # Rotate token revokes old URL and issues new URL
+        self.client.force_login(self.user)
+        self.client.post('/reports/weekly/snapshot/', {'week': '2026-W49', 'action': 'rotate'})
+        snap.refresh_from_db()
+        self.assertNotEqual(snap.share_token, old_token)
+
+        self.client.logout()
+        self.assertEqual(self.client.get(f'/reports/weekly/share/{old_token}/').status_code, 404)
+        self.assertEqual(self.client.get(f'/reports/weekly/share/{snap.share_token}/').status_code, 200)
+
+        # Toggle share off revokes current token
+        self.client.force_login(self.user)
+        self.client.post('/reports/weekly/snapshot/', {'week': '2026-W49', 'action': 'toggle_share'})
+        self.client.logout()
+        self.assertEqual(self.client.get(f'/reports/weekly/share/{snap.share_token}/').status_code, 404)
+
+
+class SetupWhatsAppAndDeliveryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='wauser', password='password123')
+        self.client.force_login(self.user)
+        Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('25000.00'), is_default=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', amount=Decimal('1250.00'),
+            transaction_date=date(2026, 11, 25), description='Transport',
+        )
+
+    def test_setup_sublink_and_whatsapp_settings_save(self):
+        from .models import WhatsAppConfig
+
+        res_setup = self.client.get('/setup/')
+        self.assertEqual(res_setup.status_code, 200)
+        self.assertContains(res_setup, '/setup/whatsapp/')
+        self.assertContains(res_setup, '/reports/weekly/')
+
+        res_wa = self.client.get('/setup/whatsapp/')
+        self.assertEqual(res_wa.status_code, 200)
+        self.assertContains(res_wa, 'Delivery Configuration')
+
+        res_save = self.client.post('/setup/whatsapp/save/', {
+            'is_enabled': 'on',
+            'provider': 'meta_cloud',
+            'recipient_number': '+254 712 345 678',
+            'delivery_day': '6',
+            'delivery_time': '19:30',
+            'timezone_name': 'Africa/Nairobi',
+            'include_share_link': 'on',
+            'auto_snapshot_on_send': 'on',
+            'base_url': 'https://budget.example.com',
+            'meta_phone_number_id': '9988776655',
+            'meta_access_token': 'secret-meta-token',
+            'meta_template_language': 'en',
+        }, follow=True)
+        self.assertEqual(res_save.status_code, 200)
+        cfg = WhatsAppConfig.objects.get(user=self.user)
+        self.assertTrue(cfg.is_enabled)
+        self.assertEqual(cfg.provider, 'meta_cloud')
+        self.assertEqual(cfg.recipient_number, '+254712345678')
+        self.assertEqual(cfg.meta_access_token, 'secret-meta-token')
+
+        # Re-saving with blank secret field preserves saved token
+        self.client.post('/setup/whatsapp/save/', {
+            'is_enabled': 'on',
+            'provider': 'meta_cloud',
+            'recipient_number': '+254712345678',
+            'delivery_day': '0',
+            'delivery_time': '08:00',
+            'timezone_name': 'Africa/Nairobi',
+            'meta_phone_number_id': '9988776655',
+            'meta_access_token': '',
+        })
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.meta_access_token, 'secret-meta-token')
+        self.assertEqual(cfg.delivery_day, 0)
+
+    def test_whatsapp_dispatch_providers_and_management_command(self):
+        from io import StringIO
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+        from .models import WeeklyReportSnapshot, WhatsAppConfig, WhatsAppDeliveryLog
+
+        cfg = WhatsAppConfig.objects.create(
+            user=self.user,
+            is_enabled=True,
+            provider='webhook',
+            recipient_number='+254712345678',
+            webhook_url='https://hooks.example.com/wa',
+            webhook_auth_token='wh-secret',
+            base_url='https://pesa.example.com',
+            include_share_link=True,
+            auto_snapshot_on_send=True,
+        )
+
+        # Dry run via command should NOT create snapshot or perform HTTP call
+        out = StringIO()
+        with patch('urllib.request.urlopen') as mock_open:
+            call_command('send_weekly_report', '--week', '2026-W48', '--dry-run', stdout=out)
+            mock_open.assert_not_called()
+        self.assertIn('Pesa Track Weekly Exec Summary', out.getvalue())
+        self.assertFalse(WeeklyReportSnapshot.objects.filter(user=self.user, week_slug='2026-W48').exists())
+
+        # Live send via webhook
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = b'{"ok": true}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch('urllib.request.urlopen', return_value=mock_resp) as mock_open:
+            call_command('send_weekly_report', '--week', '2026-W48', stdout=StringIO())
+            self.assertEqual(mock_open.call_count, 1)
+            req_obj = mock_open.call_args[0][0]
+            self.assertEqual(req_obj.full_url, 'https://hooks.example.com/wa')
+            sent_payload = json.loads(req_obj.data.decode('utf-8'))
+            self.assertEqual(sent_payload['week_slug'], '2026-W48')
+            self.assertIn('https://pesa.example.com/reports/weekly/share/', sent_payload['report_url'])
+
+        self.assertEqual(
+            WhatsAppDeliveryLog.objects.filter(user=self.user, week_slug='2026-W48', status='sent').count(),
+            1,
+        )
+
+        # Duplicate send without --force is skipped
+        with patch('urllib.request.urlopen', return_value=mock_resp) as mock_open:
+            call_command('send_weekly_report', '--week', '2026-W48', stdout=StringIO())
+            mock_open.assert_not_called()
+
+        # Sending with --force sends again
+        with patch('urllib.request.urlopen', return_value=mock_resp) as mock_open:
+            call_command('send_weekly_report', '--week', '2026-W48', '--force', stdout=StringIO())
+            self.assertEqual(mock_open.call_count, 1)
+
+        # Button send from report page using wa_me fallback
+        cfg.provider = 'wa_me'
+        cfg.save(update_fields=['provider'])
+        res_btn = self.client.post('/reports/weekly/send-whatsapp/', {'week': '2026-W48'}, follow=True)
+        self.assertEqual(res_btn.status_code, 200)
+        self.assertContains(res_btn, 'https://wa.me/254712345678?text=')
+
+
+class SetupEmailAndTelegramDeliveryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='notifyuser', password='password123')
+        self.client.force_login(self.user)
+        Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('18000.00'), is_default=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='expense', amount=Decimal('950.00'),
+            transaction_date=date(2026, 11, 25), description='Groceries',
+        )
+
+    def test_report_links_and_setup_navigation(self):
+        res_setup = self.client.get('/setup/')
+        self.assertEqual(res_setup.status_code, 200)
+        self.assertContains(res_setup, '/setup/whatsapp/')
+        self.assertContains(res_setup, '/setup/email/')
+        self.assertContains(res_setup, '/setup/telegram/')
+        self.assertContains(res_setup, '/reports/weekly/')
+
+        for path in ('/setup/whatsapp/', '/setup/email/', '/setup/telegram/'):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200)
+            self.assertContains(res, 'Report Link Included in Message')
+            self.assertContains(res, '/reports/weekly/')
+
+        res_rep = self.client.get('/reports/weekly/2026-W48/')
+        self.assertEqual(res_rep.status_code, 200)
+        self.assertContains(res_rep, 'Report Link:')
+        self.assertContains(res_rep, '/reports/weekly/2026-W48/')
+        self.assertContains(res_rep, 'Send via Email')
+        self.assertContains(res_rep, 'Send via Telegram')
+
+    def test_email_setup_save_and_delivery(self):
+        from django.core import mail
+        from django.core.management import call_command
+        from io import StringIO
+        from unittest.mock import patch
+        from .models import EmailConfig, ReportDeliveryLog, WeeklyReportSnapshot
+
+        # Save Gmail SMTP config
+        res_save = self.client.post('/setup/email/save/', {
+            'is_enabled': 'on',
+            'provider': 'gmail_smtp',
+            'recipient_email': 'owner@gmail.com',
+            'from_email': 'Pesa Track <owner@gmail.com>',
+            'delivery_day': '6',
+            'delivery_time': '18:30',
+            'timezone_name': 'Africa/Nairobi',
+            'include_share_link': 'on',
+            'auto_snapshot_on_send': 'on',
+            'base_url': 'https://pesa.example.com',
+            'smtp_username': 'owner@gmail.com',
+            'smtp_password': 'app-password-16ch',
+        }, follow=True)
+        self.assertEqual(res_save.status_code, 200)
+
+        cfg = EmailConfig.objects.get(user=self.user)
+        self.assertTrue(cfg.is_enabled)
+        self.assertEqual(cfg.provider, 'gmail_smtp')
+        self.assertEqual(cfg.smtp_host, 'smtp.gmail.com')
+        self.assertEqual(cfg.smtp_port, 587)
+        self.assertTrue(cfg.smtp_use_tls)
+        self.assertEqual(cfg.smtp_password, 'app-password-16ch')
+
+        # Re-saving with blank password preserves saved password
+        self.client.post('/setup/email/save/', {
+            'is_enabled': 'on',
+            'provider': 'gmail_smtp',
+            'recipient_email': 'owner@gmail.com',
+            'delivery_day': '6',
+            'delivery_time': '18:30',
+            'timezone_name': 'Africa/Nairobi',
+            'include_share_link': 'on',
+            'auto_snapshot_on_send': 'on',
+            'base_url': 'https://pesa.example.com',
+            'smtp_username': 'owner@gmail.com',
+            'smtp_password': '',
+        })
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.smtp_password, 'app-password-16ch')
+
+        # Gmail SMTP path passes expected host/port/credentials to get_connection
+        with patch('budget.notifications.get_connection', return_value=mail.get_connection()) as mock_conn:
+            res_test = self.client.post('/setup/email/test/', {
+                'week': '2026-W48',
+                'mode': 'send',
+            }, follow=True)
+            self.assertEqual(res_test.status_code, 200)
+            mock_conn.assert_called_once()
+            _, kwargs = mock_conn.call_args
+            self.assertEqual(kwargs['host'], 'smtp.gmail.com')
+            self.assertEqual(kwargs['port'], 587)
+            self.assertEqual(kwargs['username'], 'owner@gmail.com')
+            self.assertEqual(kwargs['password'], 'app-password-16ch')
+            self.assertTrue(kwargs['use_tls'])
+
+        self.assertEqual(len(mail.outbox), 1)
+        sent_email = mail.outbox[0]
+        self.assertIn('2026-W48', sent_email.subject)
+        self.assertEqual(sent_email.to, ['owner@gmail.com'])
+        self.assertIn('https://pesa.example.com/reports/weekly/share/', sent_email.body)
+        self.assertEqual(len(sent_email.alternatives), 1)
+        html_body, mime_type = sent_email.alternatives[0]
+        self.assertEqual(mime_type, 'text/html')
+        self.assertIn('Open Full Weekly Report', html_body)
+        self.assertIn('https://pesa.example.com/reports/weekly/share/', html_body)
+
+        self.assertEqual(
+            ReportDeliveryLog.objects.filter(
+                user=self.user, channel='email', week_slug='2026-W48', status='sent'
+            ).count(),
+            1,
+        )
+        self.assertTrue(WeeklyReportSnapshot.objects.filter(user=self.user, week_slug='2026-W48').exists())
+
+        # Switch to django_default and test report button + command duplicate skipping
+        cfg.provider = 'django_default'
+        cfg.save(update_fields=['provider'])
+
+        # Duplicate command without --force skips because 2026-W48 was already sent
+        call_command('send_weekly_report', '--channel', 'email', '--week', '2026-W48', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+        # With --force it sends again
+        call_command('send_weekly_report', '--channel', 'email', '--week', '2026-W48', '--force', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 2)
+
+        # Report page button works
+        res_btn = self.client.post('/reports/weekly/send-email/', {'week': '2026-W47'}, follow=True)
+        self.assertEqual(res_btn.status_code, 200)
+        self.assertEqual(len(mail.outbox), 3)
+
+    def test_telegram_setup_save_and_delivery(self):
+        from io import StringIO
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+        from .models import ReportDeliveryLog, TelegramConfig
+
+        res_save = self.client.post('/setup/telegram/save/', {
+            'is_enabled': 'on',
+            'provider': 'bot_api',
+            'chat_id': '987654321',
+            'bot_token': '123456:TEST_BOT_TOKEN',
+            'disable_notification': 'on',
+            'delivery_day': '6',
+            'delivery_time': '20:00',
+            'timezone_name': 'Africa/Nairobi',
+            'include_share_link': 'on',
+            'auto_snapshot_on_send': 'on',
+            'base_url': 'https://pesa.example.com',
+        }, follow=True)
+        self.assertEqual(res_save.status_code, 200)
+
+        cfg = TelegramConfig.objects.get(user=self.user)
+        self.assertTrue(cfg.is_enabled)
+        self.assertEqual(cfg.provider, 'bot_api')
+        self.assertEqual(cfg.chat_id, '987654321')
+        self.assertEqual(cfg.bot_token, '123456:TEST_BOT_TOKEN')
+        self.assertTrue(cfg.disable_notification)
+
+        # Blank bot_token preserves existing token
+        self.client.post('/setup/telegram/save/', {
+            'is_enabled': 'on',
+            'provider': 'bot_api',
+            'chat_id': '987654321',
+            'bot_token': '',
+            'disable_notification': 'on',
+            'delivery_day': '6',
+            'delivery_time': '20:00',
+            'timezone_name': 'Africa/Nairobi',
+            'include_share_link': 'on',
+            'auto_snapshot_on_send': 'on',
+            'base_url': 'https://pesa.example.com',
+        })
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.bot_token, '123456:TEST_BOT_TOKEN')
+
+        # Dry run should not perform HTTP call
+        out = StringIO()
+        with patch('urllib.request.urlopen') as mock_open:
+            call_command('send_weekly_report', '--channel', 'telegram', '--week', '2026-W48', '--dry-run', stdout=out)
+            mock_open.assert_not_called()
+        self.assertIn('Pesa Track Weekly Exec Summary', out.getvalue())
+
+        # Live send via Bot API
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = b'{"ok": true, "result": {"message_id": 42}}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch('urllib.request.urlopen', return_value=mock_resp) as mock_open:
+            call_command('send_weekly_report', '--channel', 'telegram', '--week', '2026-W48', stdout=StringIO())
+            self.assertEqual(mock_open.call_count, 1)
+            req_obj = mock_open.call_args[0][0]
+            self.assertEqual(req_obj.full_url, 'https://api.telegram.org/bot123456:TEST_BOT_TOKEN/sendMessage')
+            sent_payload = json.loads(req_obj.data.decode('utf-8'))
+            self.assertEqual(sent_payload['chat_id'], '987654321')
+            self.assertEqual(sent_payload['parse_mode'], 'HTML')
+            self.assertTrue(sent_payload['disable_notification'])
+            self.assertIn('https://pesa.example.com/reports/weekly/share/', sent_payload['text'])
+            self.assertIn('Open Full Weekly Report', sent_payload['text'])
+
+        self.assertEqual(
+            ReportDeliveryLog.objects.filter(
+                user=self.user, channel='telegram', week_slug='2026-W48', status='sent'
+            ).count(),
+            1,
+        )
+
+        # Share link provider from report page button
+        cfg.provider = 'share_link'
+        cfg.save(update_fields=['provider'])
+        res_btn = self.client.post('/reports/weekly/send-telegram/', {'week': '2026-W48'}, follow=True)
+        self.assertEqual(res_btn.status_code, 200)
+        self.assertContains(res_btn, 'https://t.me/share/url?')

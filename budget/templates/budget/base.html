@@ -91,6 +91,29 @@
           >
             <span>{{ item.label }}</span>
           </a>
+          {% if item.id == 'setup' %}
+            <a
+              href="{% url 'setup_whatsapp' %}"
+              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'whatsapp' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+            >
+              <span class="text-xs">&#8627;</span>
+              <span>WhatsApp</span>
+            </a>
+            <a
+              href="{% url 'setup_email' %}"
+              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'email' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+            >
+              <span class="text-xs">&#8627;</span>
+              <span>Email</span>
+            </a>
+            <a
+              href="{% url 'setup_telegram' %}"
+              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'telegram' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+            >
+              <span class="text-xs">&#8627;</span>
+              <span>Telegram</span>
+            </a>
+          {% endif %}
         {% endfor %}
       </nav>
 

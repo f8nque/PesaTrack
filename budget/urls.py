@@ -55,8 +55,26 @@ urlpatterns = [
     path('debts/<int:pk>/repay/', views.debts_repay, name='debts_repay'),
     path('debts/<int:pk>/delete/', views.debts_delete, name='debts_delete'),
 
+    # Reports (Weekly Executive Summary)
+    path('reports/weekly/', views.weekly_report_view, name='weekly_report'),
+    path('reports/weekly/send-whatsapp/', views.weekly_report_send_whatsapp, name='weekly_report_send_whatsapp'),
+    path('reports/weekly/send-email/', views.weekly_report_send_email, name='weekly_report_send_email'),
+    path('reports/weekly/send-telegram/', views.weekly_report_send_telegram, name='weekly_report_send_telegram'),
+    path('reports/weekly/snapshot/', views.weekly_report_snapshot_action, name='weekly_report_snapshot_action'),
+    path('reports/weekly/share/<uuid:token>/', views.weekly_report_shared_view, name='weekly_report_shared'),
+    path('reports/weekly/<str:week_slug>/', views.weekly_report_view, name='weekly_report_detail'),
+
     # Setup
     path('setup/', views.setup_view, name='setup'),
     path('setup/categories/template/', views.setup_categories_template, name='setup_categories_template'),
     path('setup/categories/upload/', views.setup_categories_upload, name='setup_categories_upload'),
+    path('setup/whatsapp/', views.setup_whatsapp_view, name='setup_whatsapp'),
+    path('setup/whatsapp/save/', views.setup_whatsapp_save, name='setup_whatsapp_save'),
+    path('setup/whatsapp/test/', views.setup_whatsapp_test, name='setup_whatsapp_test'),
+    path('setup/email/', views.setup_email_view, name='setup_email'),
+    path('setup/email/save/', views.setup_email_save, name='setup_email_save'),
+    path('setup/email/test/', views.setup_email_test, name='setup_email_test'),
+    path('setup/telegram/', views.setup_telegram_view, name='setup_telegram'),
+    path('setup/telegram/save/', views.setup_telegram_save, name='setup_telegram_save'),
+    path('setup/telegram/test/', views.setup_telegram_test, name='setup_telegram_test'),
 ]

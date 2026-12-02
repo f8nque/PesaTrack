@@ -1,0 +1,334 @@
+{% extends "budget/base.html" %}
+{% load budget_extras %}
+
+{% block title %}Weekly Executive Summary ({{ summary.week_slug }}) — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- Header & Week Controls -->
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="m-0 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Weekly Executive Summary
+        </h1>
+        <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] border border-orange-500/30">
+          {{ summary.week_slug }}
+        </span>
+        {% if is_snapshot_view %}
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+            Saved Snapshot
+          </span>
+        {% else %}
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+            Live Data
+          </span>
+        {% endif %}
+      </div>
+      <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400">
+        Week of <strong>{{ summary.week_label }}</strong>
+        {% if summary.is_current_week %}(In Progress){% endif %}
+        {% if snapshot %}
+          &bull; Snapshot updated {{ snapshot.generated_at|date:"M j, Y H:i" }}
+        {% endif %}
+      </p>
+    </div>
+
+    <!-- Week Picker & Nav -->
+    <div class="flex flex-wrap items-center gap-2">
+      <a
+        href="{% url 'weekly_report_detail' summary.prev_week_slug %}"
+        class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+      >
+        &larr; Prev
+      </a>
+      <a
+        href="{% url 'weekly_report' %}?week=current"
+        class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+      >
+        This Week
+      </a>
+      <a
+        href="{% url 'weekly_report_detail' summary.next_week_slug %}"
+        class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+      >
+        Next &rarr;
+      </a>
+      <form method="get" action="{% url 'weekly_report' %}" class="m-0 flex items-center gap-1.5">
+        <input
+          type="week"
+          name="week"
+          value="{{ summary.week_slug }}"
+          onchange="this.form.submit()"
+          aria-label="Select week"
+          class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500"
+        />
+      </form>
+    </div>
+  </div>
+
+  <!-- Action Bar: Multi-Channel Dispatch + Snapshot & Share Controls -->
+  <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <form method="post" action="{% url 'weekly_report_send_email' %}" class="m-0">
+          {% csrf_token %}
+          <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+          <button
+            type="submit"
+            class="inline-flex items-center gap-1.5 rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2 text-xs sm:text-sm font-semibold text-white cursor-pointer transition-colors"
+          >
+            Send via Email (Free)
+          </button>
+        </form>
+
+        <form method="post" action="{% url 'weekly_report_send_telegram' %}" class="m-0">
+          {% csrf_token %}
+          <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+          <button
+            type="submit"
+            class="inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs sm:text-sm font-semibold text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/25 transition-colors"
+          >
+            Send via Telegram (Free)
+          </button>
+        </form>
+
+        <a
+          href="{{ generated_telegram_share_url|default:telegram_share_url }}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-transparent px-3 py-2 text-xs font-medium text-sky-700 dark:text-sky-300 no-underline hover:bg-sky-500/10 transition-colors"
+        >
+          Open in Telegram &nearr;
+        </a>
+
+        <form method="post" action="{% url 'weekly_report_send_whatsapp' %}" class="m-0">
+          {% csrf_token %}
+          <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+          <button
+            type="submit"
+            class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer hover:bg-emerald-500/25 transition-colors"
+          >
+            Send to WhatsApp
+          </button>
+        </form>
+
+        <a
+          href="{{ generated_wa_me_url|default:wa_me_url }}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-transparent px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 no-underline hover:bg-emerald-500/10 transition-colors"
+        >
+          Open in WhatsApp &nearr;
+        </a>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <a
+          href="{% url 'setup_email' %}"
+          class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+        >Email Setup</a>
+        <a
+          href="{% url 'setup_telegram' %}"
+          class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+        >Telegram Setup</a>
+        <a
+          href="{% url 'setup_whatsapp' %}"
+          class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+        >WhatsApp Setup</a>
+      </div>
+    </div>
+
+    <!-- Direct & Shareable Report Link + Snapshot Actions -->
+    <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-[#233144]">
+      <div class="min-w-0 flex-1 flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Report Link:</span>
+        <a
+          href="{{ report_link }}"
+          class="truncate max-w-full font-mono text-orange-600 dark:text-[#ff6b00] hover:underline"
+        >{{ report_link }}</a>
+        <button
+          type="button"
+          onclick="copyReportText('{{ report_link|escapejs }}', this)"
+          class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+        >
+          Copy Link
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        {% if snapshot %}
+          {% if is_snapshot_view %}
+            <a
+              href="{% url 'weekly_report_detail' summary.week_slug %}?view=live"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+            >
+              View Live Data
+            </a>
+          {% else %}
+            <a
+              href="{% url 'weekly_report_detail' summary.week_slug %}"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+            >
+              View Saved Snapshot
+            </a>
+          {% endif %}
+        {% endif %}
+
+        <form method="post" action="{% url 'weekly_report_snapshot_action' %}" class="m-0">
+          {% csrf_token %}
+          <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+          <input type="hidden" name="action" value="save" />
+          <button
+            type="submit"
+            class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+          >
+            {% if snapshot %}Refresh Snapshot{% else %}Save Snapshot{% endif %}
+          </button>
+        </form>
+
+        {% if share_url %}
+          <button
+            type="button"
+            onclick="copyReportText('{{ share_url|escapejs }}', this)"
+            class="inline-flex items-center rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/20"
+          >
+            Copy Share Link
+          </button>
+        {% endif %}
+
+        {% if snapshot %}
+          <form method="post" action="{% url 'weekly_report_snapshot_action' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+            <input type="hidden" name="action" value="rotate" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+            >
+              Rotate Link
+            </button>
+          </form>
+          <form method="post" action="{% url 'weekly_report_snapshot_action' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ summary.week_slug }}" />
+            <input type="hidden" name="action" value="toggle_share" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+            >
+              {% if snapshot.is_share_active %}Revoke Link{% else %}Enable Link{% endif %}
+            </button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  {% include "budget/_weekly_report_body.html" %}
+
+  <!-- Multi-Channel Digest Preview & Saved Snapshots -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <section class="lg:col-span-7 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Message Preview</h2>
+          <div class="inline-flex rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-0.5 text-[11px]">
+            <button type="button" data-preview-tab="email" class="px-2.5 py-1 rounded-full font-semibold bg-[#ea580c] text-white border-0 cursor-pointer">Email</button>
+            <button type="button" data-preview-tab="telegram" class="px-2.5 py-1 rounded-full font-medium text-slate-600 dark:text-slate-300 bg-transparent border-0 cursor-pointer">Telegram</button>
+            <button type="button" data-preview-tab="whatsapp" class="px-2.5 py-1 rounded-full font-medium text-slate-600 dark:text-slate-300 bg-transparent border-0 cursor-pointer">WhatsApp</button>
+          </div>
+        </div>
+        <button
+          type="button"
+          id="copy-digest-text-btn"
+          class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]"
+        >
+          Copy Text
+        </button>
+      </div>
+      <div data-preview-body="email" class="space-y-2">
+        <div class="text-xs text-slate-600 dark:text-slate-300"><strong>Subject:</strong> {{ email_subject }}</div>
+        <pre class="m-0 whitespace-pre-wrap break-words rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-mono">{{ email_message }}</pre>
+      </div>
+      <div data-preview-body="telegram" class="hidden">
+        <pre class="m-0 whitespace-pre-wrap break-words rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-mono">{{ telegram_message }}</pre>
+      </div>
+      <div data-preview-body="whatsapp" class="hidden">
+        <pre class="m-0 whitespace-pre-wrap break-words rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-mono">{{ whatsapp_message }}</pre>
+      </div>
+    </section>
+
+    <section class="lg:col-span-5 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Saved Weekly Snapshots</h2>
+      {% if not recent_snapshots %}
+        <p class="m-0 text-xs text-slate-500 dark:text-slate-400">
+          No snapshots saved yet. Click <strong>Save Snapshot</strong> above to archive a week and generate a shareable link.
+        </p>
+      {% else %}
+        <div class="space-y-2">
+          {% for snap in recent_snapshots %}
+            <a
+              href="{% url 'weekly_report_detail' snap.week_slug %}"
+              class="flex items-center justify-between gap-2 rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs no-underline hover:border-orange-500 dark:hover:border-[#ff6b00] transition-colors"
+            >
+              <div>
+                <strong class="text-slate-900 dark:text-slate-50">{{ snap.week_slug }}</strong>
+                <span class="block text-[11px] text-slate-500 dark:text-slate-400">{{ snap.payload.week_label }}</span>
+              </div>
+              <span class="text-[11px] font-semibold {% if snap.is_share_active %}text-emerald-600 dark:text-emerald-400{% else %}text-slate-400{% endif %}">
+                {% if snap.is_share_active %}Shareable{% else %}Revoked{% endif %}
+              </span>
+            </a>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function copyReportText(text, btn) {
+  if (!navigator.clipboard) return;
+  navigator.clipboard.writeText(text).then(function () {
+    if (!btn) return;
+    var orig = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(function () { btn.textContent = orig; }, 1500);
+  });
+}
+
+(function () {
+  var tabs = document.querySelectorAll('[data-preview-tab]');
+  var bodies = document.querySelectorAll('[data-preview-body]');
+  var copyBtn = document.getElementById('copy-digest-text-btn');
+  var activeChannel = 'email';
+
+  tabs.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      activeChannel = btn.getAttribute('data-preview-tab');
+      tabs.forEach(function (t) {
+        var on = t === btn;
+        t.classList.toggle('bg-[#ea580c]', on);
+        t.classList.toggle('text-white', on);
+        t.classList.toggle('font-semibold', on);
+        t.classList.toggle('text-slate-600', !on);
+        t.classList.toggle('dark:text-slate-300', !on);
+      });
+      bodies.forEach(function (b) {
+        b.classList.toggle('hidden', b.getAttribute('data-preview-body') !== activeChannel);
+      });
+    });
+  });
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var activeBody = document.querySelector('[data-preview-body="' + activeChannel + '"] pre');
+      if (activeBody) copyReportText(activeBody.textContent, copyBtn);
+    });
+  }
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,287 @@
+{% extends "budget/base.html" %}
+
+{% block title %}Setup &bull; Telegram — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- Header -->
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <div class="flex flex-wrap items-center gap-2">
+        <h1 class="m-0 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Setup &bull; Telegram
+        </h1>
+        <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+          Free Bot API
+        </span>
+      </div>
+      <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400">
+        Send your Weekly Executive Summary and report link straight to a Telegram chat or channel via a free Telegram Bot.
+      </p>
+    </div>
+
+    <a
+      href="{% url 'weekly_report' %}"
+      class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+    >
+      Open Weekly Summary &rarr;
+    </a>
+  </div>
+
+  {% include "budget/_setup_tabs.html" %}
+
+  {% include "budget/_setup_report_link_card.html" %}
+
+  {% if last_t_me_url %}
+    <div class="rounded-[12px] border border-emerald-500/35 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="text-sm text-emerald-700 dark:text-emerald-300">
+        <strong>Telegram Share Link Ready:</strong> Click the button to open Telegram with your Weekly Executive Summary.
+      </div>
+      <a
+        href="{{ last_t_me_url }}"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-sm font-semibold text-white no-underline transition-colors"
+      >
+        Open Telegram Link &nearr;
+      </a>
+    </div>
+  {% endif %}
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <!-- Settings Form -->
+    <form
+      method="post"
+      action="{% url 'setup_telegram_save' %}"
+      class="lg:col-span-7 m-0 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 sm:p-6 shadow-sm space-y-5"
+    >
+      {% csrf_token %}
+
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#233144] pb-4">
+        <div>
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Telegram Delivery Configuration</h2>
+          <p class="mt-0.5 mb-0 text-xs text-slate-500 dark:text-slate-400">
+            Free automated delivery via @BotFather or quick manual share via t.me.
+          </p>
+        </div>
+
+        <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            name="is_enabled"
+            {% if config.is_enabled %}checked{% endif %}
+            class="h-4 w-4 accent-[#ea580c] dark:accent-[#ff6b00] rounded cursor-pointer"
+          />
+          <span class="text-sm font-semibold text-slate-800 dark:text-slate-100">Enable Weekly Telegram</span>
+        </label>
+      </div>
+
+      <!-- Provider & Chat ID -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label for="id_tg_provider" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            Telegram Provider
+          </label>
+          <select
+            id="id_tg_provider"
+            name="provider"
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          >
+            {% for val, label in provider_choices %}
+              <option value="{{ val }}" {% if config.provider == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div>
+          <label for="id_chat_id" class="block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            Chat ID (Personal, Group, or @channel)
+          </label>
+          <input
+            id="id_chat_id"
+            type="text"
+            name="chat_id"
+            value="{{ config.chat_id }}"
+            placeholder="123456789 or -100..."
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          />
+        </div>
+      </div>
+
+      {% include "budget/_setup_digest_schedule_fields.html" %}
+
+      <div id="panel-tg-bot" data-tg-panel="bot_api" class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-4 space-y-3">
+        <div class="text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+          Telegram Bot API (100% Free)
+        </div>
+        <div>
+          <label for="id_bot_token" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+            Bot Token (from @BotFather) {% if has_bot_token %}<span class="text-emerald-600 dark:text-emerald-400">(Saved)</span>{% endif %}
+          </label>
+          <input
+            id="id_bot_token"
+            type="password"
+            name="bot_token"
+            value=""
+            autocomplete="new-password"
+            placeholder="{% if has_bot_token %}Leave blank to keep saved bot token{% else %}123456789:AAH...{% endif %}"
+            class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+          />
+          {% if has_bot_token %}
+            <label class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+              <input type="checkbox" name="clear_bot_token" class="accent-red-500" />
+              <span>Clear saved bot token</span>
+            </label>
+          {% endif %}
+        </div>
+
+        <label class="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            name="disable_notification"
+            {% if config.disable_notification %}checked{% endif %}
+            class="accent-[#ea580c]"
+          />
+          <span>Send silently (without notification sound)</span>
+        </label>
+
+        <p class="m-0 text-[11px] text-slate-500 dark:text-slate-400">
+          Quick setup: message <strong>@BotFather</strong> in Telegram &rarr; send <code>/newbot</code> &rarr; copy the token. Start a chat with your bot and get your Chat ID (e.g. via <code>@userinfobot</code> or <code>getUpdates</code>).
+        </p>
+      </div>
+
+      <div id="panel-tg-share" data-tg-panel="share_link" class="rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-4 text-xs text-slate-600 dark:text-slate-400 space-y-1">
+        <div class="font-semibold text-slate-800 dark:text-slate-200">Quick Share Link (t.me/share)</div>
+        <p class="m-0">
+          No bot token needed. Clicking <strong>Send Test Telegram</strong> or <strong>Send via Telegram</strong> generates a pre-filled <code>t.me/share/url</code> link to share into any Telegram chat.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-[#233144]">
+        <div class="text-xs text-slate-500 dark:text-slate-400">
+          {% if config.last_sent_at %}
+            Last sent: {{ config.last_sent_at|date:"M j, Y H:i" }} ({{ config.last_status }})
+          {% else %}
+            No Telegram messages sent yet.
+          {% endif %}
+        </div>
+        <button
+          type="submit"
+          class="inline-flex items-center justify-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer transition-colors"
+        >
+          Save Telegram Settings
+        </button>
+      </div>
+    </form>
+
+    <!-- Preview & Test Column -->
+    <div class="lg:col-span-5 space-y-5">
+      <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Message Preview &amp; Test</h2>
+            <p class="m-0 text-xs text-slate-500 dark:text-slate-400">
+              Week {{ preview_summary.week_slug }} ({{ preview_summary.week_label }})
+            </p>
+          </div>
+          <a
+            href="{{ t_me_url }}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 no-underline hover:bg-sky-500/20 transition-colors"
+          >
+            Open t.me Share &nearr;
+          </a>
+        </div>
+
+        <pre class="m-0 whitespace-pre-wrap break-words rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200 font-mono max-h-[340px] overflow-y-auto">{{ preview_text }}</pre>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <form method="post" action="{% url 'setup_telegram_test' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ preview_summary.week_slug }}" />
+            <input type="hidden" name="mode" value="send" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2 text-xs font-semibold text-white cursor-pointer transition-colors"
+            >
+              Send Test Telegram
+            </button>
+          </form>
+
+          <form method="post" action="{% url 'setup_telegram_test' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="week" value="{{ preview_summary.week_slug }}" />
+            <input type="hidden" name="mode" value="dry_run" />
+            <button
+              type="submit"
+              class="inline-flex items-center rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+            >
+              Log Dry Run
+            </button>
+          </form>
+        </div>
+
+        <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3 text-xs text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Scheduled Automation (Cron / Beat)</div>
+          <code class="block text-[11px] text-orange-700 dark:text-orange-300 break-all">
+            python manage.py send_weekly_report --channel telegram
+          </code>
+          <span class="block mt-1 text-[11px]">
+            Supports <code>--dry-run</code>, <code>--week {{ preview_summary.week_slug }}</code>, and <code>--force</code>.
+          </span>
+        </div>
+      </section>
+
+      <!-- Recent Delivery Logs -->
+      <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+        <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Recent Telegram Logs</h2>
+        {% if not logs %}
+          <p class="m-0 text-xs text-slate-500 dark:text-slate-400">No Telegram delivery attempts recorded yet.</p>
+        {% else %}
+          <div class="space-y-2">
+            {% for log in logs %}
+              <div class="rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] px-3 py-2 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-slate-800 dark:text-slate-200">
+                    {{ log.week_slug|default:"Manual" }} &bull; {{ log.provider }}
+                  </span>
+                  <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold {% if log.status == 'sent' %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-300{% elif log.status == 'failed' %}bg-red-500/15 text-red-700 dark:text-red-300{% else %}bg-sky-500/15 text-sky-700 dark:text-sky-300{% endif %}">
+                    {{ log.get_status_display }}
+                  </span>
+                </div>
+                <div class="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {{ log.created_at|date:"M j, Y H:i" }}{% if log.recipient %} &bull; {{ log.recipient }}{% endif %}
+                </div>
+                {% if log.detail %}
+                  <div class="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 break-words">{{ log.detail|truncatechars:140 }}</div>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var select = document.getElementById('id_tg_provider');
+  if (!select) return;
+  var botPanel = document.getElementById('panel-tg-bot');
+  var sharePanel = document.getElementById('panel-tg-share');
+
+  function syncPanels() {
+    var val = select.value;
+    botPanel.classList.toggle('hidden', val !== 'bot_api');
+    sharePanel.classList.toggle('hidden', val !== 'share_link');
+  }
+
+  select.addEventListener('change', syncPanels);
+  syncPanels();
+})();
+</script>
+{% endblock %}
