@@ -13,6 +13,7 @@ ACCOUNT_KINDS_META = {
     'investment': {'name': 'Investment / Stocks', 'icon': '💎'},
     'credit_card': {'name': 'Credit Card', 'icon': '💳'},
     'debtors': {'name': 'Debtors', 'icon': '🧾'},
+    'creditors': {'name': 'Creditors', 'icon': '💸'},
 }
 
 

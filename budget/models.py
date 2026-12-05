@@ -20,6 +20,7 @@ class Account(models.Model):
         ('investment', 'Investment'),
         ('credit_card', 'Credit Card'),
         ('debtors', 'Debtors'),
+        ('creditors', 'Creditors'),
     ]
     user = models.ForeignKey(U, on_delete=models.CASCADE)
     name = models.CharField(max_length=60)
@@ -198,6 +199,42 @@ class Debt(models.Model):
         return self.name
 
 
+class Creditor(models.Model):
+    """Money owed to the user by someone else (receivables), linked to creditor and liquid accounts."""
+    user = models.ForeignKey(U, on_delete=models.CASCADE)
+    account = models.ForeignKey(
+        Account, null=True, blank=True, related_name='creditors',
+        on_delete=models.SET_NULL, help_text="Linked creditor account (category: creditors)"
+    )
+    source_account = models.ForeignKey(
+        Account, null=True, blank=True, related_name='creditor_disbursements',
+        on_delete=models.SET_NULL, help_text="Optional liquid account from which money was given"
+    )
+    disbursement_tx = models.OneToOneField(
+        'Transaction', null=True, blank=True, related_name='creditor_disbursement_of',
+        on_delete=models.SET_NULL, help_text="Transfer transaction deducting from source_account when money was given"
+    )
+    name = models.CharField(max_length=100)
+    principal = models.DecimalField(max_digits=14, decimal_places=2)
+    registration_date = models.DateField(default=timezone.localdate)
+    due_date = models.DateField(null=True, blank=True)
+    comment = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ('-registration_date', '-id')
+
+    @property
+    def total_received(self):
+        return total(self.payments.filter(is_active=True))
+
+    @property
+    def balance(self):
+        return self.principal - self.total_received
+
+    def __str__(self):
+        return self.name
+
+
 class Budget(models.Model):
     """Budget with Name, Description, Start Date, End Date, and Allocated Budget Amount"""
     user = models.ForeignKey(U, on_delete=models.CASCADE)
@@ -272,6 +309,7 @@ class Transaction(models.Model):
         on_delete=models.SET_NULL, help_text="Optional budget category for tracking transaction fees/tariffs"
     )
     debt = models.ForeignKey(Debt, null=True, blank=True, related_name='repayments', on_delete=models.SET_NULL)
+    creditor = models.ForeignKey(Creditor, null=True, blank=True, related_name='payments', on_delete=models.SET_NULL)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     transaction_date = models.DateField(default=timezone.localdate)
     description = models.CharField(max_length=200, blank=True)

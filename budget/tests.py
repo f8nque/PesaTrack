@@ -9,11 +9,12 @@ from django.utils import timezone
 from .excel import build_xlsx, parse_xlsx
 from .models import (
     Account, BudgetGroupCategory, BudgetCategory, SpentCategory,
-    Debt, Transaction, Budget, BudgetItem
+    Creditor, Debt, Transaction, Budget, BudgetItem
 )
 from .services import (
-    CATEGORY_TEMPLATE_HEADERS, compute_account_insights, compute_debt_analysis,
-    compute_summary, reconcile_account_balance, resolve_default_account
+    CATEGORY_TEMPLATE_HEADERS, compute_account_insights, compute_creditor_analysis,
+    compute_debt_analysis, compute_summary, reconcile_account_balance,
+    resolve_default_account
 )
 
 
@@ -300,7 +301,7 @@ class BudgetArchitectureTests(TestCase):
         # Verify + Charge and Edit buttons render on Today and Transactions pages
         res_today = self.client.get('/')
         self.assertContains(res_today, '+ Charge')
-        res_txs = self.client.get('/transactions/')
+        res_txs = self.client.get(f'/transactions/?date={self.today.isoformat()}')
         self.assertContains(res_txs, '+ Charge')
         self.assertContains(res_txs, 'openEditTxModal')
 
@@ -711,7 +712,7 @@ class DjangoTemplateWebViewsTests(TestCase):
             'transaction_date': str(self.today),
             'description': 'Salary',
         })
-        res_txs = self.client.get('/transactions/')
+        res_txs = self.client.get(f'/transactions/?date={self.today.isoformat()}')
         self.assertEqual(res_txs.status_code, 200)
         self.assertContains(res_txs, 'Salary')
 
@@ -764,10 +765,11 @@ class DebtSectionTests(TestCase):
         self.client.force_login(self.user)
         self.today = timezone.localdate()
 
-    def test_transactions_hidden_from_navigation(self):
+    def test_transactions_and_creditors_in_navigation(self):
         res = self.client.get('/')
         self.assertEqual(res.status_code, 200)
-        self.assertNotContains(res, 'href="/transactions/"')
+        self.assertContains(res, 'href="/transactions/"')
+        self.assertContains(res, 'href="/creditors/"')
 
     def test_debtor_account_check_if_exists_otherwise_register(self):
         # Initially does not exist
@@ -2083,3 +2085,251 @@ class SetupEmailAndTelegramDeliveryTests(TestCase):
         res_btn = self.client.post('/reports/weekly/send-telegram/', {'week': '2026-W48'}, follow=True)
         self.assertEqual(res_btn.status_code, 200)
         self.assertContains(res_btn, 'https://t.me/share/url?')
+
+
+class TransactionsFilterTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='txfilteruser', password='password123')
+        self.client.force_login(self.user)
+        self.today = timezone.localdate()
+        self.yesterday = self.today - timedelta(days=1)
+        self.two_days_ago = self.today - timedelta(days=2)
+        self.bank = Account.objects.create(
+            user=self.user, name='Main Bank', kind='bank', opening_balance=Decimal('10000.00'), is_default=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='income', account=self.bank, amount=Decimal('1000.00'),
+            transaction_date=self.today, description='Today Income', is_active=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='income', account=self.bank, amount=Decimal('2000.00'),
+            transaction_date=self.yesterday, description='Yesterday Income', is_active=True
+        )
+        Transaction.objects.create(
+            user=self.user, kind='income', account=self.bank, amount=Decimal('3000.00'),
+            transaction_date=self.two_days_ago, description='Older Income', is_active=True
+        )
+
+    def test_default_yesterday_day_interval_and_month_filters(self):
+        # Default /transactions/ shows yesterday
+        res_default = self.client.get('/transactions/')
+        self.assertEqual(res_default.status_code, 200)
+        self.assertEqual(res_default.context['filter_mode'], 'day')
+        self.assertContains(res_default, 'Yesterday Income')
+        self.assertNotContains(res_default, 'Today Income')
+        self.assertNotContains(res_default, 'Older Income')
+
+        # Single day (?date=today)
+        res_today = self.client.get(f'/transactions/?date={self.today.isoformat()}')
+        self.assertEqual(res_today.status_code, 200)
+        self.assertContains(res_today, 'Today Income')
+        self.assertNotContains(res_today, 'Yesterday Income')
+
+        # Date interval (?start_date=...&end_date=...)
+        res_interval = self.client.get(
+            f'/transactions/?mode=interval&start_date={self.two_days_ago.isoformat()}&end_date={self.yesterday.isoformat()}'
+        )
+        self.assertEqual(res_interval.status_code, 200)
+        self.assertEqual(res_interval.context['filter_mode'], 'interval')
+        self.assertContains(res_interval, 'Older Income')
+        self.assertContains(res_interval, 'Yesterday Income')
+        self.assertNotContains(res_interval, 'Today Income')
+
+        # Month filter (?month=YYYY-MM)
+        res_month = self.client.get(f'/transactions/?month={self.today.strftime("%Y-%m")}')
+        self.assertEqual(res_month.status_code, 200)
+        self.assertEqual(res_month.context['filter_mode'], 'month')
+        self.assertContains(res_month, 'Today Income')
+
+
+class CreditorSectionTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='creditoruser', password='password123')
+        self.client.force_login(self.user)
+        self.today = timezone.localdate()
+
+    def test_creditor_account_check_register_and_exclusion(self):
+        res_chk1 = self.client.get('/creditors/accounts/check/?name=John+Doe')
+        self.assertEqual(res_chk1.status_code, 200)
+        self.assertFalse(res_chk1.json()['exists'])
+
+        self.client.post('/creditors/accounts/register/', {
+            'name': 'John Doe',
+            'account_number': '0712000000',
+        })
+        self.assertEqual(Account.objects.filter(user=self.user, kind='creditors', name='John Doe').count(), 1)
+
+        res_chk2 = self.client.get('/creditors/accounts/check/?name=john+doe')
+        self.assertTrue(res_chk2.json()['exists'])
+        self.assertEqual(res_chk2.json()['account']['name'], 'John Doe')
+
+        # Case-insensitive duplicate prevention
+        self.client.post('/creditors/accounts/register/', {'name': 'john doe'})
+        self.assertEqual(Account.objects.filter(user=self.user, kind='creditors').count(), 1)
+
+        # Creditors account excluded from default liquid account & net worth
+        default_acct = resolve_default_account(self.user)
+        self.assertNotEqual(default_acct.kind, 'creditors')
+        res_accts = self.client.get('/accounts/')
+        self.assertEqual(res_accts.status_code, 200)
+        self.assertEqual(res_accts.context['total_net_worth'], Decimal('0'))
+
+    def test_creditor_disbursement_payments_edits_and_analysis(self):
+        mpesa = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('20000.00'), is_default=True
+        )
+        bank = Account.objects.create(
+            user=self.user, name='Equity Bank', kind='bank', opening_balance=Decimal('5000.00')
+        )
+
+        # 1. Cannot disburse more than source_account balance
+        res_over_src = self.client.post('/creditors/add/', {
+            'creditor_account_name': 'Alice',
+            'source_account': bank.id,
+            'registration_date': '2026-01-10',
+            'principal': '6000.00',
+        }, follow=True)
+        self.assertContains(res_over_src, 'exceeds available balance')
+        self.assertEqual(Creditor.objects.filter(user=self.user).count(), 0)
+
+        # 2. Register creditor WITH source_account (disburses 8,000 from M-Pesa)
+        self.client.post('/creditors/add/', {
+            'creditor_account_name': 'Alice',
+            'source_account': mpesa.id,
+            'registration_date': '2026-01-10',
+            'due_date': '2026-02-10',
+            'principal': '8000.00',
+            'comment': 'Short-term advance',
+        })
+        alice_acct = Account.objects.get(user=self.user, name='Alice', kind='creditors')
+        c1 = Creditor.objects.get(user=self.user, account=alice_acct)
+        self.assertIsNotNone(c1.disbursement_tx)
+        self.assertEqual(float(mpesa.balance), 12000.0)
+        self.assertEqual(float(c1.balance), 8000.0)
+
+        # 3. Register creditor WITHOUT source_account (existing balance, no deduction)
+        self.client.post('/creditors/add/', {
+            'creditor_account_name': 'Bob',
+            'registration_date': '2025-12-01',
+            'principal': '5000.00',
+            'comment': 'Prior year receivable',
+        })
+        c2 = Creditor.objects.get(user=self.user, name='Bob')
+        self.assertIsNone(c2.disbursement_tx)
+        self.assertEqual(float(mpesa.balance), 12000.0)
+        self.assertEqual(float(bank.balance), 5000.0)
+
+        # 4. Record partial payment from Alice into Equity Bank (3,000)
+        self.client.post(f'/creditors/{c1.id}/receive/', {
+            'to_account': bank.id,
+            'amount': '3000.00',
+            'transaction_date': '2026-01-20',
+            'comment': 'First installment',
+            'next': '/creditors/',
+        })
+        c1.refresh_from_db()
+        self.assertEqual(float(c1.balance), 5000.0)
+        self.assertEqual(float(bank.balance), 8000.0)
+
+        # 5. Overpayment rejected
+        res_overpay = self.client.post('/creditors/receive/', {
+            'creditor': c1.id,
+            'to_account': bank.id,
+            'amount': '5000.01',
+            'transaction_date': '2026-01-25',
+            'next': '/creditors/payments/',
+        }, follow=True)
+        self.assertContains(res_overpay, 'cannot exceed the remaining balance')
+        self.assertEqual(float(c1.balance), 5000.0)
+
+        # 6. Edit creditor principal below received (3,000) rejected
+        res_bad_edit = self.client.post('/creditors/add/', {
+            'id': c1.id,
+            'account': alice_acct.id,
+            'source_account': mpesa.id,
+            'registration_date': '2026-01-10',
+            'principal': '2000.00',
+        }, follow=True)
+        self.assertContains(res_bad_edit, 'cannot be less than already received payments')
+
+        # 7. Edit creditor disbursement tx and payment tx from /transactions/
+        res_tx_list = self.client.get('/transactions/?date=2026-01-10')
+        self.assertContains(res_tx_list, 'Creditor Disbursement')
+        pay_tx = Transaction.objects.get(user=self.user, creditor=c1)
+        self.client.post(f'/transactions/{pay_tx.id}/edit/', {
+            'transaction_date': '2026-01-21',
+            'to_account': mpesa.id,
+            'amount': '3500.00',
+            'description': 'Adjusted installment',
+            'is_active': 'on',
+            'next': '/creditors/payments/',
+        })
+        pay_tx.refresh_from_db()
+        self.assertEqual(pay_tx.to_account_id, mpesa.id)
+        self.assertEqual(float(pay_tx.amount), 3500.0)
+        self.assertEqual(float(c1.balance), 4500.0)
+        self.assertEqual(float(mpesa.balance), 15500.0)
+        self.assertEqual(float(bank.balance), 5000.0)
+
+        # 8. Receive payment with default "Existing balance (do not add to account)" option
+        res_cred_page = self.client.get('/creditors/')
+        self.assertContains(res_cred_page, '<option value="" selected>-- Existing balance (do not add to account) --</option>')
+        res_pay_page_pre = self.client.get('/creditors/payments/')
+        self.assertContains(res_pay_page_pre, '<option value="" selected>-- Existing balance (do not add to account) --</option>')
+
+        self.client.post(f'/creditors/{c2.id}/receive/', {
+            'to_account': '',
+            'amount': '1000.00',
+            'transaction_date': '2026-01-22',
+            'comment': 'Prior balance settlement',
+            'next': '/creditors/payments/',
+        })
+        c2_pay_tx = Transaction.objects.get(user=self.user, creditor=c2)
+        self.assertIsNone(c2_pay_tx.to_account)
+        self.assertEqual(float(c2.balance), 4000.0)
+        self.assertEqual(float(mpesa.balance), 15500.0)
+        self.assertEqual(float(bank.balance), 5000.0)
+
+        # Editing existing-balance creditor payment in /transactions/ keeps to_account=None
+        self.client.post(f'/transactions/{c2_pay_tx.id}/edit/', {
+            'transaction_date': '2026-01-22',
+            'to_account': '',
+            'amount': '1500.00',
+            'description': 'Prior balance settlement updated',
+            'is_active': 'on',
+            'next': '/creditors/payments/',
+        })
+        c2_pay_tx.refresh_from_db()
+        self.assertIsNone(c2_pay_tx.to_account)
+        self.assertEqual(float(c2.balance), 3500.0)
+        self.assertEqual(float(mpesa.balance), 15500.0)
+
+        # 9. Settle remaining 4,500 on c1 -> settled creditor hidden from #recv-creditor dropdown
+        self.client.post('/creditors/receive/', {
+            'creditor': c1.id,
+            'to_account': mpesa.id,
+            'amount': '4500.00',
+            'transaction_date': '2026-02-05',
+            'comment': 'Final settlement',
+            'next': '/creditors/payments/',
+        })
+        self.assertEqual(float(c1.balance), 0.0)
+        res_pay_page = self.client.get('/creditors/payments/')
+        self.assertEqual(res_pay_page.status_code, 200)
+        self.assertContains(res_pay_page, 'Existing balance')
+        self.assertEqual([c.id for c in res_pay_page.context['unpaid_creditors']], [c2.id])
+
+        # 10. Analysis matrix for 2026 & 2025
+        analysis_2026 = compute_creditor_analysis(self.user, year=2026)
+        self.assertEqual(analysis_2026['grand_year_given'], 8000.0)
+        self.assertEqual(analysis_2026['grand_year_received'], 9500.0)
+        self.assertEqual(analysis_2026['grand_balance'], 3500.0)
+
+        res_analysis = self.client.get('/creditors/analysis/?year=2025')
+        self.assertEqual(res_analysis.status_code, 200)
+        self.assertContains(res_analysis, 'Bob')
+
+        # 11. Delete creditor record
+        res_del = self.client.post(f'/creditors/{c2.id}/delete/', follow=True)
+        self.assertEqual(res_del.status_code, 200)
+        self.assertFalse(Creditor.objects.filter(pk=c2.id).exists())

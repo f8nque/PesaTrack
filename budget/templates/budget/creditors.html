@@ -1,0 +1,873 @@
+{% extends "budget/base.html" %}
+{% load budget_extras %}
+
+{% block title %}Creditors — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-4">
+  <header class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="m-0 mb-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Creditors &amp; Receivables</h1>
+      <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+        Keep track of people who have your money, link disbursements &amp; repayments to your accounts, and monitor collections.
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+      <button
+        type="button"
+        onclick="openModal('creditor-account-modal')"
+        class="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+      >
+        <span>&#128184; Register Creditor Account</span>
+      </button>
+      {% if current_tab != 'records' %}
+        <a
+          href="{% url 'creditors' %}"
+          class="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2.5 text-sm font-semibold text-white no-underline transition-colors"
+        >
+          <span>&#10133; Register Creditor</span>
+        </a>
+      {% endif %}
+    </div>
+  </header>
+
+  <!-- Sub-navigation Tabs -->
+  <div class="flex flex-col sm:inline-flex sm:flex-row w-full sm:w-auto max-w-full gap-1 rounded-2xl sm:rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-1.5 sm:p-1 shadow-sm">
+    <a
+      href="{% url 'creditors' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'records' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'records' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">1</span>
+        <span class="truncate">Creditor Registration</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ creditors|length }})</span>
+    </a>
+    <a
+      href="{% url 'creditors_payments' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'payments' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'payments' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">2</span>
+        <span class="truncate">Payments Received</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ payments|length }})</span>
+    </a>
+    <a
+      href="{% url 'creditors_analysis' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'analysis' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'analysis' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">3</span>
+        <span class="truncate">Creditor Analysis</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ analysis.selected_year }})</span>
+    </a>
+  </div>
+
+  <!-- Executive KPI Summary -->
+  <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128184; Total Given Out</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-orange-600 dark:text-[#ff6b00] break-words">{{ total_given|money }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Across {{ creditors|length }} registered record{{ creditors|length|pluralize }}</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#9989; Total Received Back</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400 break-words">{{ total_received|money }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Active collection transactions</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5 {% if total_outstanding > 0 %}border-amber-500/40{% else %}border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00]{% endif %}">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#9203; Outstanding Owed</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight break-words {% if total_outstanding > 0 %}text-amber-600 dark:text-amber-400{% else %}text-slate-900 dark:text-slate-50{% endif %}">{{ total_outstanding|money }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">{{ active_creditors_count }} unpaid receivable{{ active_creditors_count|pluralize }}</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128210; Creditor Accounts</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-sky-600 dark:text-sky-400 break-words">{{ creditor_accounts|length }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">People with your money</span>
+    </div>
+  </section>
+
+  <!-- TAB 1: CREDITOR REGISTRATION -->
+  {% if current_tab == 'records' %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+        <div>
+          <h2 id="creditor-form-title" class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Register Money Owed to You</h2>
+          <p class="mt-0.5 mb-0 text-sm text-slate-600 dark:text-slate-400">
+            Link to an existing <strong>Creditors</strong> account or type a person's name to check if it exists and register it automatically. Optionally deduct the amount from a liquid account.
+          </p>
+        </div>
+        <button
+          type="button"
+          id="creditor-cancel-edit-btn"
+          onclick="resetCreditorForm()"
+          class="hidden rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+        >
+          Cancel Edit
+        </button>
+      </div>
+
+      <form method="post" action="{% url 'creditors_add' %}" id="creditor-registration-form" class="m-0 flex flex-col gap-3">
+        {% csrf_token %}
+        <input type="hidden" name="id" id="creditor-id" value="">
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-account-select">Existing Creditor Account (Category: Creditors)</label>
+            <select name="account" id="creditor-account-select" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="">-- Select existing person or type new below --</option>
+              {% for ca in creditor_accounts %}
+                <option value="{{ ca.id }}">{{ ca.name }}{% if ca.account_number %} ({{ ca.account_number }}){% endif %}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-person-name">Or Check / Register Person Name</label>
+            <input
+              type="text"
+              name="creditor_account_name"
+              id="creditor-person-name"
+              class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500"
+              list="creditor-accounts-datalist"
+              placeholder="e.g. John Doe, Jane Smith, Business Advance"
+            >
+            <datalist id="creditor-accounts-datalist">
+              {% for ca in creditor_accounts %}
+                <option value="{{ ca.name }}">
+              {% endfor %}
+            </datalist>
+            <div id="creditor-check-status" class="text-xs text-slate-400 dark:text-slate-500"></div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-reg-date">Date Given *</label>
+            <input type="date" name="registration_date" id="creditor-reg-date" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" value="{{ today_iso }}" required>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-principal">Amount Given *</label>
+            <input type="number" name="principal" id="creditor-principal" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" step="0.01" min="0.01" placeholder="0.00" required>
+            <div id="creditor-principal-hint" class="text-xs text-slate-400 dark:text-slate-500"></div>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-due-date">Expected Return Date (optional)</label>
+            <input type="date" name="due_date" id="creditor-due-date" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-source-account">Disburse From Account (optional)</label>
+            <select name="source_account" id="creditor-source-account" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="">-- Existing balance (do not deduct from account) --</option>
+              {% for a in active_accounts %}
+                <option value="{{ a.id }}" data-balance="{{ a.balance_str }}">{{ a.name }} ({{ a.balance|money }})</option>
+              {% endfor %}
+            </select>
+            <span class="text-xs text-slate-400 dark:text-slate-500">Pick an account if you are sending this money now; leave blank for money already lent out.</span>
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-name">Reference / Purpose (optional)</label>
+            <input type="text" name="name" id="creditor-name" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" placeholder="Defaults to Creditor Account name">
+          </div>
+
+          <div class="min-w-0 flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-person-number">Phone / Account # (if new)</label>
+            <input type="text" name="creditor_account_number" id="creditor-person-number" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" placeholder="Optional">
+          </div>
+        </div>
+
+        <div class="min-w-0 flex flex-col gap-1">
+          <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="creditor-comment">Comment</label>
+          <textarea name="comment" id="creditor-comment" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" rows="2" placeholder="Agreement terms, reason, or notes..."></textarea>
+        </div>
+
+        <div class="flex justify-end gap-3 pt-1">
+          <button
+            type="submit"
+            id="creditor-submit-btn"
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2.5 sm:py-2 text-sm font-semibold text-white cursor-pointer transition-colors"
+          >Register Creditor</button>
+        </div>
+      </form>
+    </section>
+
+    <div class="space-y-3">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Registered Creditors</h2>
+      {% if not creditors %}
+        <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+          <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No creditors registered yet</h3>
+          <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Use the form above to record someone who has your money and track when they pay you back.</p>
+        </div>
+      {% else %}
+        {% if not active_accounts %}
+          <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+            Add an account in <a href="{% url 'accounts' %}" class="font-semibold text-orange-600 dark:text-[#ff6b00] hover:underline">Accounts</a> so payments received can be deposited into it.
+          </p>
+        {% endif %}
+
+        <div class="flex flex-col gap-3">
+          {% for c in creditors %}
+            <div class="rounded-[14px] border bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm {% if c.is_overdue %}border-red-500/45{% else %}border-slate-200 dark:border-[#233144]{% endif %}">
+              <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-start justify-between gap-2.5 sm:gap-3">
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <strong class="text-base font-bold text-slate-900 dark:text-slate-50 break-words">{{ c.name }}</strong>
+                    {% if c.account %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35">&#128184; {{ c.account.name }}</span>
+                    {% endif %}
+                    {% if c.source_account %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/25">From: {{ c.source_account.name }}</span>
+                    {% endif %}
+                    {% if c.balance <= 0 %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35">Settled</span>
+                    {% elif c.is_overdue %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35 animate-pulse">&#9888;&#65039; Past Due Date</span>
+                    {% endif %}
+                  </div>
+                  <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 break-words">
+                    Date Given: <strong class="text-slate-700 dark:text-slate-200">{{ c.registration_date|date:"Y-m-d" }}</strong>
+                    &bull; Due Date: <strong class="text-slate-700 dark:text-slate-200">{% if c.due_date %}{{ c.due_date|date:"Y-m-d" }}{% else %}&mdash;{% endif %}</strong>
+                  </div>
+                  {% if c.comment %}
+                    <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400 break-words">{{ c.comment }}</p>
+                  {% endif %}
+                </div>
+
+                <div class="text-left sm:text-right shrink-0">
+                  <div class="text-base font-bold text-slate-900 dark:text-slate-50">
+                    {{ c.balance|money }}
+                    <span class="text-sm font-normal text-slate-500 dark:text-slate-400">left</span>
+                  </div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">
+                    Given {{ c.principal|money }} &bull; Received {{ c.received_amount|money }} ({{ c.received_pct }}%)
+                  </div>
+                </div>
+              </div>
+
+              <div class="my-2.5 h-2 w-full overflow-hidden rounded border border-slate-200 dark:border-[#233144] bg-slate-100 dark:bg-[#0f1622]">
+                <div class="h-full bg-emerald-600 dark:bg-emerald-500" style="width: {{ c.received_pct }}%;"></div>
+              </div>
+
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                {% if c.balance > 0 %}
+                  <form method="post" action="{% url 'creditors_receive' c.id %}" class="creditor-receive-inline-form m-0 w-full lg:flex-1 min-w-0 grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2" data-creditor-remaining="{{ c.remaining_str }}">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{% url 'creditors' %}">
+                    <select name="to_account" class="w-full sm:flex-1 min-w-0 sm:min-w-[190px] max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                      <option value="" selected>-- Existing balance (do not add to account) --</option>
+                      {% for a in active_accounts %}
+                        <option value="{{ a.id }}">
+                          Deposit to {{ a.name }} ({{ a.balance|money }})
+                        </option>
+                      {% endfor %}
+                    </select>
+                    <input type="date" name="transaction_date" value="{{ today_iso }}" required class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                    <input
+                      name="amount"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max="{{ c.remaining_str }}"
+                      placeholder="Amount paid (max {{ c.remaining_str }})"
+                      required
+                      class="w-full sm:flex-1 min-w-0 sm:min-w-[150px] max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+                    >
+                    <button
+                      type="submit"
+                      class="w-full sm:w-auto inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2.5 sm:py-2 text-xs font-semibold text-white cursor-pointer transition-colors"
+                    >Record Payment</button>
+                  </form>
+                {% else %}
+                  <span class="text-sm text-slate-500 dark:text-slate-400">&#9989; Settled &mdash; full amount collected</span>
+                {% endif %}
+
+                <div class="flex flex-wrap items-center justify-end gap-1.5 w-full lg:w-auto pt-2 lg:pt-0 border-t border-slate-100 dark:border-white/[0.06] lg:border-0">
+                  <a
+                    href="{% url 'creditors_payments' %}?creditor={{ c.id }}"
+                    class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+                  >
+                    Payments
+                  </a>
+                  <button
+                    type="button"
+                    class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+                    data-id="{{ c.id }}"
+                    data-name="{{ c.name|escapejs }}"
+                    data-account="{{ c.account_id|default:'' }}"
+                    data-source-account="{{ c.source_account_id|default:'' }}"
+                    data-reg-date="{{ c.registration_date|date:'Y-m-d' }}"
+                    data-due-date="{{ c.due_date|date:'Y-m-d'|default:'' }}"
+                    data-principal="{{ c.principal }}"
+                    data-comment="{{ c.comment|escapejs }}"
+                    onclick="editCreditor(this)"
+                  >Edit</button>
+                  <form method="post" action="{% url 'creditors_delete' c.id %}" class="m-0 inline-flex items-center" onsubmit="return confirm('Delete this creditor record and unlink its payments?');">
+                    {% csrf_token %}
+                    <button
+                      type="submit"
+                      class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer transition-colors"
+                    >Delete</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+  <!-- TAB 2: PAYMENTS RECEIVED -->
+  {% elif current_tab == 'payments' %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <h2 class="m-0 mb-3 text-lg font-bold text-slate-900 dark:text-slate-50">Record Payment Received</h2>
+      {% if not creditors %}
+        <p class="m-0 text-sm text-slate-600 dark:text-slate-400">No creditors registered yet. <a href="{% url 'creditors' %}" class="font-semibold text-orange-600 dark:text-[#ff6b00] hover:underline">Register a creditor first</a>.</p>
+      {% elif not unpaid_creditors %}
+        <p class="m-0 text-sm text-slate-600 dark:text-slate-400">All registered creditors are settled. No remaining balance to collect.</p>
+      {% else %}
+        <form method="post" action="{% url 'creditors_receive_form' %}" id="creditor-payment-form" class="m-0 flex flex-col gap-3">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{% url 'creditors_payments' %}">
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="recv-creditor">Creditor *</label>
+              <select name="creditor" id="recv-creditor" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" required>
+                <option value="">-- Select creditor --</option>
+                {% for c in unpaid_creditors %}
+                  <option
+                    value="{{ c.id }}"
+                    data-remaining="{{ c.remaining_str }}"
+                    {% if preselect_creditor_id == c.id %}selected{% endif %}
+                  >
+                    {% if c.account %}{{ c.account.name }} &mdash; {% endif %}{{ c.name }} (Left: {{ c.balance|money }})
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="recv-account">Receive Into Account (optional)</label>
+              <select name="to_account" id="recv-account" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                <option value="" selected>-- Existing balance (do not add to account) --</option>
+                {% for a in active_accounts %}
+                  <option value="{{ a.id }}">
+                    {{ a.name }} ({{ a.balance|money }})
+                  </option>
+                {% endfor %}
+              </select>
+              <span class="text-xs text-slate-400 dark:text-slate-500">Pick an account if receiving these funds now; leave as existing balance if already accounted for.</span>
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="recv-amount">Amount Received *</label>
+              <input type="number" name="amount" id="recv-amount" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" step="0.01" min="0.01" placeholder="0.00" required>
+              <div id="recv-amount-hint" class="text-xs text-slate-400 dark:text-slate-500 break-words"></div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="recv-date">Payment Date *</label>
+              <input type="date" name="transaction_date" id="recv-date" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" value="{{ today_iso }}" required>
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="recv-comment">Comment / Reference</label>
+              <input type="text" name="comment" id="recv-comment" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" placeholder="e.g. M-Pesa ref, partial installment">
+            </div>
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button
+              type="submit"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2.5 sm:py-2 text-sm font-semibold text-white cursor-pointer transition-colors"
+            >Save Payment</button>
+          </div>
+        </form>
+      {% endif %}
+    </section>
+
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Collection Transactions</h2>
+        <div class="inline-flex items-center gap-2 rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] px-3.5 py-1.5 text-xs shadow-sm">
+          <span class="text-slate-600 dark:text-slate-400">Active Total Shown:</span>
+          <strong class="font-bold text-emerald-600 dark:text-emerald-400">{{ payments_total_active|money }}</strong>
+        </div>
+      </div>
+
+      <form method="get" action="{% url 'creditors_payments' %}" class="m-0 grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
+        <select name="creditor_account" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All People</option>
+          {% for ca in creditor_accounts %}
+            <option value="{{ ca.id }}" {% if filter_account_id == ca.id %}selected{% endif %}>{{ ca.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="creditor" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All Records</option>
+          {% for c in creditors %}
+            <option value="{{ c.id }}" {% if filter_creditor_id == c.id %}selected{% endif %}>{{ c.name }}</option>
+          {% endfor %}
+        </select>
+        <select name="year" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All Years</option>
+          {% for yr in analysis.available_years %}
+            <option value="{{ yr }}" {% if filter_year == yr %}selected{% endif %}>{{ yr }}</option>
+          {% endfor %}
+        </select>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="flex items-center gap-2 cursor-pointer text-sm text-slate-700 dark:text-slate-300 px-1">
+            <input type="checkbox" name="show_voided" value="1" class="w-4 h-4 accent-[#ff6b00]" {% if show_voided %}checked{% endif %}>
+            <span>Show voided</span>
+          </label>
+          <button
+            type="submit"
+            class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+          >Filter</button>
+          {% if filter_creditor_id or filter_account_id or filter_year or show_voided %}
+            <a
+              href="{% url 'creditors_payments' %}"
+              class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+            >Reset</a>
+          {% endif %}
+        </div>
+      </form>
+
+      {% if not payments %}
+        <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+          <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No payments received yet</h3>
+          <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Record a payment above when a creditor pays you back.</p>
+        </div>
+      {% else %}
+        <div class="max-w-full rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] overflow-x-auto shadow-sm">
+          <table class="w-full border-collapse text-sm">
+            <thead>
+              <tr>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Date</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Creditor</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Record</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Deposited To</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">Amount</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Comment</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Status</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for tx in payments %}
+                <tr class="hover:bg-slate-50 dark:hover:bg-white/[0.02] {% if not tx.is_active %}opacity-55{% endif %}">
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 whitespace-nowrap">{{ tx.transaction_date|date:"Y-m-d" }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] whitespace-nowrap">
+                    {% if tx.creditor and tx.creditor.account %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35">{{ tx.creditor.account.name }}</span>
+                    {% elif tx.creditor %}
+                      {{ tx.creditor.name }}
+                    {% else %}
+                      &mdash;
+                    {% endif %}
+                  </td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 whitespace-nowrap">{% if tx.creditor %}{{ tx.creditor.name }}{% else %}&mdash;{% endif %}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 whitespace-nowrap">{% if tx.to_account %}{{ tx.to_account.name }}{% else %}<span class="text-slate-400 dark:text-slate-500">Existing balance</span>{% endif %}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">+{{ tx.amount|money }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-600 dark:text-slate-400 whitespace-nowrap">{{ tx.description|default:"—" }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] whitespace-nowrap">
+                    <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border {% if tx.is_active %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35{% else %}bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30{% endif %}">
+                      {% if tx.is_active %}Active{% else %}Voided{% endif %}
+                    </span>
+                  </td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-right whitespace-nowrap">
+                    <div class="flex items-center justify-end gap-1.5">
+                      <form method="post" action="{% url 'transactions_toggle' tx.id %}" class="m-0 inline-flex items-center">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{% url 'creditors_payments' %}">
+                        <button
+                          type="submit"
+                          class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+                        >
+                          {% if tx.is_active %}Void{% else %}Restore{% endif %}
+                        </button>
+                      </form>
+                      <form method="post" action="{% url 'transactions_delete' tx.id %}" class="m-0 inline-flex items-center" onsubmit="return confirm('Delete this payment transaction?');">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{% url 'creditors_payments' %}">
+                        <button
+                          type="submit"
+                          class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer transition-colors"
+                        >Delete</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </div>
+
+  <!-- TAB 3: CREDITOR ANALYSIS (CREDITORS VS MONTHS) -->
+  {% else %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm space-y-4">
+      <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Creditor Analysis ({{ analysis.selected_year }})</h2>
+          <p class="mt-0.5 mb-0 text-sm text-slate-600 dark:text-slate-400">
+            Monthly breakdown of money given and payments received per creditor for {{ analysis.selected_year }}.
+          </p>
+        </div>
+
+        <form method="get" action="{% url 'creditors_analysis' %}" class="m-0 flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="creditor-analysis-year">Year:</label>
+          <select name="year" id="creditor-analysis-year" onchange="this.form.submit()" class="min-w-0 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            {% for yr in analysis.available_years %}
+              <option value="{{ yr }}" {% if yr == analysis.selected_year %}selected{% endif %}>{{ yr }}</option>
+            {% endfor %}
+          </select>
+
+          <select name="metric" onchange="this.form.submit()" class="flex-1 sm:flex-initial min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="both" {% if analysis_metric == 'both' %}selected{% endif %}>Given &amp; Received</option>
+            <option value="given" {% if analysis_metric == 'given' %}selected{% endif %}>Money Given Only</option>
+            <option value="received" {% if analysis_metric == 'received' %}selected{% endif %}>Payments Received Only</option>
+          </select>
+        </form>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-orange-500/40 bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128184; Given ({{ analysis.selected_year }})</span>
+          <span class="text-xl sm:text-2xl font-bold text-orange-600 dark:text-[#ff6b00] break-words">{{ analysis.grand_year_given|money }}</span>
+        </div>
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#9989; Received ({{ analysis.selected_year }})</span>
+          <span class="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 break-words">{{ analysis.grand_year_received|money }}</span>
+        </div>
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128202; Net Change ({{ analysis.selected_year }})</span>
+          <span class="text-xl sm:text-2xl font-bold text-sky-600 dark:text-sky-400 break-words">{{ analysis.grand_net_change|money }}</span>
+        </div>
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#9878;&#65039; All-Time Owed</span>
+          <span class="text-xl sm:text-2xl font-bold text-amber-600 dark:text-amber-400 break-words">{{ analysis.grand_balance|money }}</span>
+        </div>
+      </div>
+    </section>
+
+    {% if not analysis.rows %}
+      <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+        <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No creditors to analyze yet</h3>
+        <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Register a creditor account and record money given first to see the monthly matrix.</p>
+      </div>
+    {% else %}
+      <div class="max-w-full rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] overflow-x-auto shadow-sm">
+        <table class="w-full border-collapse text-sm">
+          <thead>
+            <tr>
+              <th class="sticky left-0 z-[3] max-w-[125px] sm:max-w-[200px] truncate bg-slate-50 dark:bg-[#1a2433] px-3 sm:px-3.5 py-3 border-b border-r border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Creditor</th>
+              {% for m in analysis.months %}
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums" title="{{ m.full }}">{{ m.short }}</th>
+              {% endfor %}
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">{{ analysis.selected_year }} Total</th>
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in analysis.rows %}
+              <tr class="hover:bg-slate-50 dark:hover:bg-white/[0.02]">
+                <td class="sticky left-0 z-[2] max-w-[125px] sm:max-w-[200px] truncate bg-white dark:bg-[#16202c] px-3 sm:px-3.5 py-2.5 border-b border-r border-slate-100 dark:border-white/[0.06] font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap" title="{{ r.label }}">{{ r.label }}</td>
+                {% for cell in r.months %}
+                  <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums whitespace-nowrap">
+                    {% if analysis_metric == 'given' %}
+                      {% if cell.given > 0 %}
+                        <span class="text-xs font-medium text-orange-600 dark:text-[#ff6b00]">{{ cell.given|money }}</span>
+                      {% else %}
+                        <span class="text-slate-400 dark:text-slate-500">&mdash;</span>
+                      {% endif %}
+                    {% elif analysis_metric == 'received' %}
+                      {% if cell.received > 0 %}
+                        <span class="text-xs font-medium text-emerald-600 dark:text-emerald-400">{{ cell.received|money }}</span>
+                      {% else %}
+                        <span class="text-slate-400 dark:text-slate-500">&mdash;</span>
+                      {% endif %}
+                    {% else %}
+                      {% if cell.given > 0 or cell.received > 0 %}
+                        {% if cell.given > 0 %}<div class="text-xs font-medium text-orange-600 dark:text-[#ff6b00]">+{{ cell.given|money }}</div>{% endif %}
+                        {% if cell.received > 0 %}<div class="text-xs font-medium text-emerald-600 dark:text-emerald-400">-{{ cell.received|money }}</div>{% endif %}
+                      {% else %}
+                        <span class="text-slate-400 dark:text-slate-500">&mdash;</span>
+                      {% endif %}
+                    {% endif %}
+                  </td>
+                {% endfor %}
+                <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums whitespace-nowrap">
+                  {% if analysis_metric == 'given' %}
+                    <strong class="text-xs font-bold text-orange-600 dark:text-[#ff6b00]">{{ r.year_given|money }}</strong>
+                  {% elif analysis_metric == 'received' %}
+                    <strong class="text-xs font-bold text-emerald-600 dark:text-emerald-400">{{ r.year_received|money }}</strong>
+                  {% else %}
+                    <div class="text-xs font-bold text-orange-600 dark:text-[#ff6b00]">+{{ r.year_given|money }}</div>
+                    <div class="text-xs font-bold text-emerald-600 dark:text-emerald-400">-{{ r.year_received|money }}</div>
+                  {% endif %}
+                </td>
+                <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">{{ r.balance|money }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th class="sticky left-0 z-[3] max-w-[125px] sm:max-w-[200px] truncate bg-slate-50 dark:bg-[#1a2433] px-3 sm:px-3.5 py-3 border-t-2 border-r border-slate-200 dark:border-[#233144] text-left font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">Total</th>
+              {% for mt in analysis.monthly_totals %}
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold whitespace-nowrap">
+                  {% if analysis_metric == 'given' %}
+                    {% if mt.given > 0 %}<span class="text-xs text-orange-600 dark:text-[#ff6b00]">{{ mt.given|money }}</span>{% else %}<span class="text-slate-400 dark:text-slate-500">&mdash;</span>{% endif %}
+                  {% elif analysis_metric == 'received' %}
+                    {% if mt.received > 0 %}<span class="text-xs text-emerald-600 dark:text-emerald-400">{{ mt.received|money }}</span>{% else %}<span class="text-slate-400 dark:text-slate-500">&mdash;</span>{% endif %}
+                  {% else %}
+                    {% if mt.given > 0 %}<div class="text-xs text-orange-600 dark:text-[#ff6b00]">+{{ mt.given|money }}</div>{% endif %}
+                    {% if mt.received > 0 %}<div class="text-xs text-emerald-600 dark:text-emerald-400">-{{ mt.received|money }}</div>{% endif %}
+                    {% if mt.given == 0 and mt.received == 0 %}<span class="text-slate-400 dark:text-slate-500">&mdash;</span>{% endif %}
+                  {% endif %}
+                </th>
+              {% endfor %}
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold whitespace-nowrap">
+                {% if analysis_metric == 'given' %}
+                  <span class="text-xs text-orange-600 dark:text-[#ff6b00]">{{ analysis.grand_year_given|money }}</span>
+                {% elif analysis_metric == 'received' %}
+                  <span class="text-xs text-emerald-600 dark:text-emerald-400">{{ analysis.grand_year_received|money }}</span>
+                {% else %}
+                  <div class="text-xs text-orange-600 dark:text-[#ff6b00]">+{{ analysis.grand_year_given|money }}</div>
+                  <div class="text-xs text-emerald-600 dark:text-emerald-400">-{{ analysis.grand_year_received|money }}</div>
+                {% endif %}
+              </th>
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">{{ analysis.grand_balance|money }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    {% endif %}
+  {% endif %}
+</div>
+
+<!-- Register Creditor Account Modal -->
+<div id="creditor-account-modal" class="modal-overlay hidden fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 bg-slate-900/55 dark:bg-[#05090f]/80 backdrop-blur-sm">
+  <div class="w-full max-w-[460px] max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-y-auto rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] shadow-2xl">
+    <div class="flex items-center justify-between px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-200 dark:border-white/10">
+      <h3 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Check / Register Creditor Account</h3>
+      <button type="button" class="bg-transparent border-0 text-slate-500 hover:text-slate-900 dark:hover:text-slate-50 text-2xl leading-none cursor-pointer px-1.5 py-0.5 rounded-md" data-modal-close="creditor-account-modal">&times;</button>
+    </div>
+    <form method="post" action="{% url 'creditors_account_register' %}" class="m-0 p-5 sm:p-6 flex flex-col gap-4">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{% url 'creditors' %}">
+      <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+        Checks whether an account with category <strong>Creditors</strong> already exists for this person; otherwise registers a new one.
+      </p>
+      <div class="min-w-0 flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="modal-creditor-name">Creditor Name *</label>
+        <input type="text" name="name" id="modal-creditor-name" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" placeholder="e.g. John Doe, Jane Smith" required>
+      </div>
+      <div class="min-w-0 flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="modal-creditor-number">Account / Phone Number (optional)</label>
+        <input type="text" name="account_number" id="modal-creditor-number" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500" placeholder="Optional">
+      </div>
+      <div class="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+        <button type="button" class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]" data-modal-close="creditor-account-modal">Cancel</button>
+        <button type="submit" class="rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2 text-sm font-semibold text-white cursor-pointer transition-colors">Check &amp; Register</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var nameInput = document.getElementById('creditor-person-name');
+    var selectEl = document.getElementById('creditor-account-select');
+    var statusEl = document.getElementById('creditor-check-status');
+    var checkTimer = null;
+
+    if (nameInput && statusEl) {
+      nameInput.addEventListener('input', function () {
+        var val = nameInput.value.trim();
+        if (checkTimer) clearTimeout(checkTimer);
+        if (!val) {
+          statusEl.textContent = '';
+          statusEl.className = 'text-xs text-slate-400 dark:text-slate-500';
+          return;
+        }
+        checkTimer = setTimeout(function () {
+          fetch('{% url "creditors_account_check" %}?name=' + encodeURIComponent(val))
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+              if (data.exists && data.account) {
+                statusEl.textContent = 'Existing Creditors account found: "' + data.account.name + '" — will link to it.';
+                statusEl.className = 'text-xs font-medium text-emerald-600 dark:text-emerald-400';
+                if (selectEl) selectEl.value = String(data.account.id);
+              } else {
+                statusEl.textContent = 'Not found — will register new Creditors account "' + val + '".';
+                statusEl.className = 'text-xs font-medium text-orange-600 dark:text-[#ff6b00]';
+              }
+            })
+            .catch(function () {
+              statusEl.textContent = '';
+            });
+        }, 200);
+      });
+    }
+  })();
+
+  var editingOrigSourceId = '';
+  var editingOrigPrincipal = 0;
+
+  function syncPrincipalLimit() {
+    var srcSel = document.getElementById('creditor-source-account');
+    var prinEl = document.getElementById('creditor-principal');
+    var hintEl = document.getElementById('creditor-principal-hint');
+    if (!srcSel || !prinEl) return;
+
+    var opt = srcSel.options[srcSel.selectedIndex];
+    var rawBal = opt && opt.dataset ? opt.dataset.balance : '';
+    if (!rawBal) {
+      prinEl.removeAttribute('max');
+      prinEl.setCustomValidity('');
+      if (hintEl) hintEl.textContent = '';
+      return;
+    }
+    var avail = parseFloat(rawBal);
+    if (isNaN(avail)) return;
+    if (document.getElementById('creditor-id').value && String(srcSel.value) === String(editingOrigSourceId)) {
+      avail += editingOrigPrincipal;
+    }
+    avail = Math.max(0, avail);
+    prinEl.max = avail.toFixed(2);
+    if (hintEl) hintEl.textContent = 'Available in selected account: ' + avail.toFixed(2);
+
+    var curVal = parseFloat(prinEl.value);
+    if (!isNaN(curVal) && curVal > avail) {
+      prinEl.setCustomValidity('Amount given cannot exceed selected account balance (' + avail.toFixed(2) + ').');
+    } else {
+      prinEl.setCustomValidity('');
+    }
+  }
+
+  (function () {
+    var srcSel = document.getElementById('creditor-source-account');
+    var prinEl = document.getElementById('creditor-principal');
+    if (srcSel && prinEl) {
+      srcSel.addEventListener('change', syncPrincipalLimit);
+      prinEl.addEventListener('input', syncPrincipalLimit);
+    }
+  })();
+
+  window.editCreditor = function (btn) {
+    document.getElementById('creditor-id').value = btn.dataset.id || '';
+    document.getElementById('creditor-name').value = btn.dataset.name || '';
+    document.getElementById('creditor-account-select').value = btn.dataset.account || '';
+    document.getElementById('creditor-person-name').value = '';
+    editingOrigSourceId = btn.dataset.sourceAccount || '';
+    editingOrigPrincipal = parseFloat(btn.dataset.principal || '0') || 0;
+    document.getElementById('creditor-source-account').value = editingOrigSourceId;
+    document.getElementById('creditor-reg-date').value = btn.dataset.regDate || '';
+    document.getElementById('creditor-due-date').value = btn.dataset.dueDate || '';
+    document.getElementById('creditor-principal').value = btn.dataset.principal || '';
+    document.getElementById('creditor-comment').value = btn.dataset.comment || '';
+    document.getElementById('creditor-form-title').textContent = 'Edit Creditor #' + btn.dataset.id;
+    document.getElementById('creditor-submit-btn').textContent = 'Update Creditor';
+    document.getElementById('creditor-cancel-edit-btn').classList.remove('hidden');
+    syncPrincipalLimit();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  window.resetCreditorForm = function () {
+    var form = document.getElementById('creditor-registration-form');
+    if (form) form.reset();
+    document.getElementById('creditor-id').value = '';
+    editingOrigSourceId = '';
+    editingOrigPrincipal = 0;
+    document.getElementById('creditor-reg-date').value = '{{ today_iso }}';
+    document.getElementById('creditor-form-title').textContent = 'Register Money Owed to You';
+    document.getElementById('creditor-submit-btn').textContent = 'Register Creditor';
+    document.getElementById('creditor-cancel-edit-btn').classList.add('hidden');
+    var statusEl = document.getElementById('creditor-check-status');
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.className = 'text-xs text-slate-400 dark:text-slate-500';
+    }
+    syncPrincipalLimit();
+  };
+
+  (function () {
+    var recvCreditorSelect = document.getElementById('recv-creditor');
+    var recvAmountInput = document.getElementById('recv-amount');
+    var recvAmountHint = document.getElementById('recv-amount-hint');
+
+    function getSelectedRemaining() {
+      if (!recvCreditorSelect) return null;
+      var opt = recvCreditorSelect.options[recvCreditorSelect.selectedIndex];
+      var raw = opt && opt.dataset ? opt.dataset.remaining : '';
+      if (!raw) return null;
+      var val = parseFloat(raw);
+      return isNaN(val) ? null : val;
+    }
+
+    function syncRecvLimit() {
+      if (!recvCreditorSelect || !recvAmountInput) return;
+      var rem = getSelectedRemaining();
+      if (rem !== null) {
+        var effMax = Math.max(0, rem);
+        recvAmountInput.max = effMax.toFixed(2);
+        if (recvAmountHint) {
+          recvAmountHint.textContent = 'Remaining owed: ' + effMax.toFixed(2);
+        }
+      } else {
+        recvAmountInput.removeAttribute('max');
+        if (recvAmountHint) recvAmountHint.textContent = '';
+      }
+      validateRecvAmount();
+    }
+
+    function validateRecvAmount() {
+      if (!recvAmountInput) return;
+      var curVal = parseFloat(recvAmountInput.value);
+      var rem = getSelectedRemaining();
+      if (!isNaN(curVal) && rem !== null && curVal > rem) {
+        recvAmountInput.setCustomValidity('Payment amount cannot exceed the remaining balance (' + rem.toFixed(2) + ').');
+      } else {
+        recvAmountInput.setCustomValidity('');
+      }
+    }
+
+    if (recvCreditorSelect && recvAmountInput) {
+      recvCreditorSelect.addEventListener('change', syncRecvLimit);
+      recvAmountInput.addEventListener('input', validateRecvAmount);
+      syncRecvLimit();
+    }
+
+    document.querySelectorAll('.creditor-receive-inline-form').forEach(function (form) {
+      var amtInp = form.querySelector('input[name="amount"]');
+      var rem = parseFloat(form.dataset.creditorRemaining || '');
+      if (!amtInp || isNaN(rem)) return;
+      amtInp.addEventListener('input', function () {
+        var curVal = parseFloat(amtInp.value);
+        if (!isNaN(curVal) && curVal > rem) {
+          amtInp.setCustomValidity('Payment amount cannot exceed the remaining balance (' + rem.toFixed(2) + ').');
+        } else {
+          amtInp.setCustomValidity('');
+        }
+      });
+    });
+  })();
+</script>
+{% endblock %}

@@ -5,7 +5,7 @@ from django.db.models import Sum
 from django.utils import timezone
 from .excel import parse_xlsx
 from .models import (
-    Account, Budget, BudgetCategory, BudgetGroupCategory, Debt,
+    Account, Budget, BudgetCategory, BudgetGroupCategory, Creditor, Debt,
     SpentCategory, Transaction, total
 )
 
@@ -25,7 +25,7 @@ def parse_month(month_str=None):
 
 def resolve_default_account(user):
     """Return user's active default account, first active account, or create a Cash account."""
-    qs = Account.objects.filter(user=user, is_archived=False).exclude(kind='debtors')
+    qs = Account.objects.filter(user=user, is_archived=False).exclude(kind__in=('debtors', 'creditors'))
     acct = qs.filter(is_default=True).first()
     if not acct:
         acct = qs.first()
@@ -116,7 +116,7 @@ def compute_summary(user, month_str=None):
         .aggregate(t=Sum('fee'))['t'] or 0
     )
 
-    active_accounts = Account.objects.filter(user=user, is_archived=False).exclude(kind='debtors')
+    active_accounts = Account.objects.filter(user=user, is_archived=False).exclude(kind__in=('debtors', 'creditors'))
     liquid_balance = float(sum(a.balance for a in active_accounts.filter(is_pot=False)))
     total_balance = float(sum(a.balance for a in active_accounts))
     pots_balance = float(sum(a.balance for a in active_accounts.filter(is_pot=True)))
@@ -273,14 +273,14 @@ def compute_account_insights(account, month_str=None, timeframe='month'):
     }
 
 
-def resolve_or_register_debtor_account(user, account_id=None, debtor_name='', account_number=''):
-    """Find an existing debtor account (by id or case-insensitive name) or register a new one."""
-    clean_name = (debtor_name or '').strip()
+def resolve_or_register_party_account(user, kind, account_id=None, party_name='', account_number=''):
+    """Find an existing debtor/creditor account (by id or case-insensitive name) or register a new one."""
+    clean_name = (party_name or '').strip()
     clean_num = (account_number or '').strip()
 
     if clean_name:
         existing = Account.objects.filter(
-            user=user, kind='debtors', name__iexact=clean_name
+            user=user, kind=kind, name__iexact=clean_name
         ).first()
         if existing:
             if existing.is_archived:
@@ -290,7 +290,7 @@ def resolve_or_register_debtor_account(user, account_id=None, debtor_name='', ac
         created = Account.objects.create(
             user=user,
             name=clean_name,
-            kind='debtors',
+            kind=kind,
             account_number=clean_num,
         )
         return created, True
@@ -303,8 +303,32 @@ def resolve_or_register_debtor_account(user, account_id=None, debtor_name='', ac
     return None, False
 
 
-def compute_debt_analysis(user, year=None):
-    """Build a Debtors vs Months (Jan-Dec) matrix of loans taken and repayments for a given year."""
+def resolve_or_register_debtor_account(user, account_id=None, debtor_name='', account_number=''):
+    """Find an existing debtor account (by id or case-insensitive name) or register a new one."""
+    return resolve_or_register_party_account(
+        user, 'debtors', account_id=account_id, party_name=debtor_name, account_number=account_number
+    )
+
+
+def resolve_or_register_creditor_account(user, account_id=None, creditor_name='', account_number=''):
+    """Find an existing creditor account (by id or case-insensitive name) or register a new one."""
+    return resolve_or_register_party_account(
+        user, 'creditors', account_id=account_id, party_name=creditor_name, account_number=account_number
+    )
+
+
+def _compute_party_monthly_analysis(
+    user,
+    account_kind,
+    record_model,
+    tx_fk_name,
+    in_key,
+    out_key,
+    total_in_key,
+    total_out_key,
+    year=None,
+):
+    """Build a Party vs Months (Jan-Dec) matrix of principal registered and payments settled for a given year."""
     today = timezone.localdate()
     try:
         selected_year = int(year) if year is not None and str(year).strip() else today.year
@@ -313,110 +337,112 @@ def compute_debt_analysis(user, year=None):
     except (ValueError, TypeError):
         selected_year = today.year
 
-    debt_years = {d.year for d in Debt.objects.filter(user=user).dates('registration_date', 'year')}
-    repay_years = {
+    tx_filter = {f'{tx_fk_name}__isnull': False}
+    rec_years = {d.year for d in record_model.objects.filter(user=user).dates('registration_date', 'year')}
+    pay_years = {
         d.year for d in Transaction.objects.filter(
-            user=user, debt__isnull=False, is_active=True
+            user=user, is_active=True, **tx_filter
         ).dates('transaction_date', 'year')
     }
-    available_years = sorted(debt_years | repay_years | {today.year, selected_year}, reverse=True)
+    available_years = sorted(rec_years | pay_years | {today.year, selected_year}, reverse=True)
 
     months_meta = [
         {'num': m, 'short': calendar.month_abbr[m], 'full': calendar.month_name[m]}
         for m in range(1, 13)
     ]
 
-    debtor_accounts = list(
-        Account.objects.filter(user=user, kind='debtors', is_archived=False).order_by('name')
+    party_accounts = list(
+        Account.objects.filter(user=user, kind=account_kind, is_archived=False).order_by('name')
     )
-    debts = list(
-        Debt.objects.filter(user=user).select_related('account').order_by('name', 'id')
+    records = list(
+        record_model.objects.filter(user=user).select_related('account').order_by('name', 'id')
     )
-    repayments = list(
+    txs = list(
         Transaction.objects.filter(
-            user=user, debt__isnull=False, is_active=True
-        ).select_related('debt__account')
+            user=user, is_active=True, **tx_filter
+        ).select_related(f'{tx_fk_name}__account')
     )
 
     rows_map = {}
 
-    def _ensure_row(key, label, account_id=None):
+    def _ensure_row(key, label, acct_id=None):
         if key not in rows_map:
             rows_map[key] = {
                 'key': key,
                 'label': label,
-                'account_id': account_id,
-                'months': {m: {'taken': Decimal('0'), 'paid': Decimal('0')} for m in range(1, 13)},
-                'total_borrowed': Decimal('0'),
-                'total_paid': Decimal('0'),
+                'account_id': acct_id,
+                'months': {m: {in_key: Decimal('0'), out_key: Decimal('0')} for m in range(1, 13)},
+                'total_in': Decimal('0'),
+                'total_out': Decimal('0'),
             }
         return rows_map[key]
 
-    for acct in debtor_accounts:
+    for acct in party_accounts:
         _ensure_row(('acct', acct.id), acct.name, acct.id)
 
-    debt_row_key = {}
-    for d in debts:
-        if d.account_id:
-            key = ('acct', d.account_id)
-            label = d.account.name
-            acct_id = d.account_id
+    record_row_key = {}
+    for rec in records:
+        if rec.account_id:
+            key = ('acct', rec.account_id)
+            label = rec.account.name
+            acct_id = rec.account_id
         else:
-            key = ('legacy', d.name.strip().lower() or f'debt-{d.id}')
-            label = d.name
+            key = ('legacy', rec.name.strip().lower() or f'rec-{rec.id}')
+            label = rec.name
             acct_id = None
         row = _ensure_row(key, label, acct_id)
-        debt_row_key[d.id] = key
-        row['total_borrowed'] += d.principal
-        if d.registration_date and d.registration_date.year == selected_year:
-            row['months'][d.registration_date.month]['taken'] += d.principal
+        record_row_key[rec.id] = key
+        row['total_in'] += rec.principal
+        if rec.registration_date and rec.registration_date.year == selected_year:
+            row['months'][rec.registration_date.month][in_key] += rec.principal
 
-    for tx in repayments:
-        key = debt_row_key.get(tx.debt_id)
+    tx_fk_id_attr = f'{tx_fk_name}_id'
+    for tx in txs:
+        key = record_row_key.get(getattr(tx, tx_fk_id_attr))
         if not key:
             continue
         row = rows_map[key]
-        row['total_paid'] += tx.amount
+        row['total_out'] += tx.amount
         if tx.transaction_date and tx.transaction_date.year == selected_year:
-            row['months'][tx.transaction_date.month]['paid'] += tx.amount
+            row['months'][tx.transaction_date.month][out_key] += tx.amount
 
-    monthly_totals = [{'month': m, 'taken': Decimal('0'), 'paid': Decimal('0')} for m in range(1, 13)]
+    monthly_totals = [{'month': m, in_key: Decimal('0'), out_key: Decimal('0')} for m in range(1, 13)]
     rows = []
-    grand_year_taken = Decimal('0')
-    grand_year_paid = Decimal('0')
+    grand_year_in = Decimal('0')
+    grand_year_out = Decimal('0')
     grand_balance = Decimal('0')
 
     for entry in sorted(rows_map.values(), key=lambda r: r['label'].lower()):
         month_cells = []
-        year_taken = Decimal('0')
-        year_paid = Decimal('0')
+        year_in = Decimal('0')
+        year_out = Decimal('0')
         for idx in range(12):
             m = idx + 1
-            t_amt = entry['months'][m]['taken']
-            p_amt = entry['months'][m]['paid']
-            year_taken += t_amt
-            year_paid += p_amt
-            monthly_totals[idx]['taken'] += t_amt
-            monthly_totals[idx]['paid'] += p_amt
+            in_amt = entry['months'][m][in_key]
+            out_amt = entry['months'][m][out_key]
+            year_in += in_amt
+            year_out += out_amt
+            monthly_totals[idx][in_key] += in_amt
+            monthly_totals[idx][out_key] += out_amt
             month_cells.append({
                 'month': m,
-                'taken': float(t_amt),
-                'paid': float(p_amt),
+                in_key: float(in_amt),
+                out_key: float(out_amt),
             })
 
-        bal = entry['total_borrowed'] - entry['total_paid']
-        grand_year_taken += year_taken
-        grand_year_paid += year_paid
+        bal = entry['total_in'] - entry['total_out']
+        grand_year_in += year_in
+        grand_year_out += year_out
         grand_balance += bal
 
         rows.append({
             'label': entry['label'],
             'account_id': entry['account_id'],
             'months': month_cells,
-            'year_taken': float(year_taken),
-            'year_paid': float(year_paid),
-            'total_borrowed': float(entry['total_borrowed']),
-            'total_paid': float(entry['total_paid']),
+            f'year_{in_key}': float(year_in),
+            f'year_{out_key}': float(year_out),
+            total_in_key: float(entry['total_in']),
+            total_out_key: float(entry['total_out']),
             'balance': float(bal),
         })
 
@@ -428,16 +454,46 @@ def compute_debt_analysis(user, year=None):
         'monthly_totals': [
             {
                 'month': mt['month'],
-                'taken': float(mt['taken']),
-                'paid': float(mt['paid']),
+                in_key: float(mt[in_key]),
+                out_key: float(mt[out_key]),
             }
             for mt in monthly_totals
         ],
-        'grand_year_taken': float(grand_year_taken),
-        'grand_year_paid': float(grand_year_paid),
-        'grand_net_change': float(grand_year_taken - grand_year_paid),
+        f'grand_year_{in_key}': float(grand_year_in),
+        f'grand_year_{out_key}': float(grand_year_out),
+        'grand_net_change': float(grand_year_in - grand_year_out),
         'grand_balance': float(grand_balance),
     }
+
+
+def compute_debt_analysis(user, year=None):
+    """Build a Debtors vs Months (Jan-Dec) matrix of loans taken and repayments for a given year."""
+    return _compute_party_monthly_analysis(
+        user,
+        account_kind='debtors',
+        record_model=Debt,
+        tx_fk_name='debt',
+        in_key='taken',
+        out_key='paid',
+        total_in_key='total_borrowed',
+        total_out_key='total_paid',
+        year=year,
+    )
+
+
+def compute_creditor_analysis(user, year=None):
+    """Build a Creditors vs Months (Jan-Dec) matrix of money given and payments received for a given year."""
+    return _compute_party_monthly_analysis(
+        user,
+        account_kind='creditors',
+        record_model=Creditor,
+        tx_fk_name='creditor',
+        in_key='given',
+        out_key='received',
+        total_in_key='total_given',
+        total_out_key='total_received',
+        year=year,
+    )
 
 
 CATEGORY_TEMPLATE_HEADERS = [

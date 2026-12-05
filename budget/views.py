@@ -1,7 +1,8 @@
 import calendar
 import json
-from datetime import date, time as dt_time
+from datetime import date, time as dt_time, timedelta
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -23,7 +24,7 @@ from django.views.decorators.http import require_POST
 from .excel import build_xlsx
 from .models import (
     Account, Budget, BudgetCategory, BudgetGroupCategory, BudgetItem,
-    Debt, EmailConfig, ReportDeliveryLog, SpentCategory, TelegramConfig,
+    Creditor, Debt, EmailConfig, ReportDeliveryLog, SpentCategory, TelegramConfig,
     Transaction, WeeklyReportSnapshot, WhatsAppConfig, WhatsAppDeliveryLog,
     total,
 )
@@ -38,9 +39,10 @@ from .notifications import (
 from .reporting import compute_weekly_executive_summary, parse_week_spec
 from .services import (
     build_categories_template_sheets, compute_account_insights,
-    compute_budget_category_actual, compute_debt_analysis, compute_summary,
-    import_categories_from_xlsx, parse_month, reconcile_account_balance,
-    resolve_default_account, resolve_or_register_debtor_account,
+    compute_budget_category_actual, compute_creditor_analysis, compute_debt_analysis,
+    compute_summary, import_categories_from_xlsx, parse_month, reconcile_account_balance,
+    resolve_default_account, resolve_or_register_creditor_account,
+    resolve_or_register_debtor_account,
 )
 from .templatetags.budget_extras import ACCOUNT_KINDS_META
 from .whatsapp import (
@@ -50,12 +52,14 @@ from .whatsapp import (
 
 NAV_TABS = [
     {'id': 'today', 'url_name': 'today', 'label': "Today's Spends"},
+    {'id': 'transactions', 'url_name': 'transactions', 'label': 'Transactions'},
     {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
     {'id': 'dashboard', 'url_name': 'dashboard', 'label': 'Dashboard'},
     {'id': 'reports', 'url_name': 'weekly_report', 'label': 'Weekly Summary'},
     {'id': 'accounts', 'url_name': 'accounts', 'label': 'Accounts'},
     {'id': 'budget', 'url_name': 'budget', 'label': 'Budget Plan'},
     {'id': 'debts', 'url_name': 'debts', 'label': 'Debts'},
+    {'id': 'creditors', 'url_name': 'creditors', 'label': 'Creditors'},
     {'id': 'setup', 'url_name': 'setup', 'label': 'Setup'},
 ]
 
@@ -203,7 +207,7 @@ def today_view(request):
     active_categories = [c for c in categories if c.is_active]
     active_accounts = list(
         Account.objects.filter(user=request.user, is_archived=False)
-        .exclude(kind='debtors')
+        .exclude(kind__in=('debtors', 'creditors'))
         .order_by('-is_default', 'name')
     )
     for a in active_accounts:
@@ -629,24 +633,80 @@ def dashboard_view(request):
 @login_required
 def transactions_view(request):
     today = timezone.localdate()
-    y, m, month = parse_month(request.GET.get('month'))
+    yesterday = today - timedelta(days=1)
+
+    raw_date = (request.GET.get('date') or '').strip()
+    raw_start = (request.GET.get('start_date') or '').strip()
+    raw_end = (request.GET.get('end_date') or '').strip()
+    raw_month = (request.GET.get('month') or '').strip()
+    raw_mode = (request.GET.get('mode') or '').strip()
+
+    tx_qs = Transaction.objects.filter(user=request.user)
+
+    if raw_start or raw_end or raw_mode == 'interval':
+        filter_mode = 'interval'
+        start_date = _parse_date(raw_start, default=yesterday) if raw_start else None
+        end_date = _parse_date(raw_end, default=today) if raw_end else None
+        if start_date and end_date and start_date > end_date:
+            start_date, end_date = end_date, start_date
+        if start_date:
+            tx_qs = tx_qs.filter(transaction_date__gte=start_date)
+        if end_date:
+            tx_qs = tx_qs.filter(transaction_date__lte=end_date)
+        filter_date = start_date or end_date or yesterday
+        month = (start_date or end_date or today).strftime('%Y-%m')
+        if start_date and end_date:
+            filter_label = f"{start_date.isoformat()} to {end_date.isoformat()}"
+        elif start_date:
+            filter_label = f"From {start_date.isoformat()}"
+        elif end_date:
+            filter_label = f"Up to {end_date.isoformat()}"
+        else:
+            filter_label = 'All Dates'
+        query_params = {}
+        if start_date:
+            query_params['start_date'] = start_date.isoformat()
+        if end_date:
+            query_params['end_date'] = end_date.isoformat()
+        current_filter_query = urlencode(query_params)
+    elif raw_month or raw_mode == 'month':
+        filter_mode = 'month'
+        y, m, month = parse_month(raw_month)
+        tx_qs = tx_qs.filter(transaction_date__year=y, transaction_date__month=m)
+        filter_date = yesterday
+        start_date = None
+        end_date = None
+        filter_label = month
+        current_filter_query = urlencode({'month': month})
+    else:
+        filter_mode = 'day'
+        filter_date = _parse_date(raw_date, default=yesterday) if raw_date else yesterday
+        tx_qs = tx_qs.filter(transaction_date=filter_date)
+        start_date = filter_date
+        end_date = filter_date
+        month = filter_date.strftime('%Y-%m')
+        if filter_date == yesterday:
+            filter_label = f"Yesterday ({filter_date.isoformat()})"
+        elif filter_date == today:
+            filter_label = f"Today ({filter_date.isoformat()})"
+        else:
+            filter_label = filter_date.isoformat()
+        current_filter_query = urlencode({'date': filter_date.isoformat()}) if raw_date else ''
 
     items = list(
-        Transaction.objects.filter(
-            user=request.user,
-            transaction_date__year=y,
-            transaction_date__month=m,
-        )
-        .select_related(
+        tx_qs.select_related(
             'account',
             'to_account',
             'spent_category__budget_category__grouping',
             'fee_budget_category__grouping',
             'debt',
+            'creditor',
+            'creditor_disbursement_of',
         )
         .order_by('-transaction_date', '-id')
     )
-    all_accounts = list(Account.objects.filter(user=request.user).exclude(kind='debtors').order_by('-is_default', 'name'))
+    all_accounts_for_meta = list(Account.objects.filter(user=request.user).order_by('-is_default', 'name'))
+    all_accounts = [a for a in all_accounts_for_meta if a.kind not in ('debtors', 'creditors')]
     active_accounts = [a for a in all_accounts if not a.is_archived]
     default_account = next((a for a in active_accounts if a.is_default), active_accounts[0] if active_accounts else None)
     spent_cats = list(
@@ -661,12 +721,13 @@ def transactions_view(request):
     )
 
     accounts_meta = {}
-    for a in all_accounts:
+    for a in all_accounts_for_meta:
         bal = Decimal(a.balance or 0)
         a.balance_str = f"{bal:.2f}"
         accounts_meta[a.id] = {
             'id': a.id,
             'name': a.name,
+            'kind': a.kind,
             'balance': float(bal),
             'balance_str': a.balance_str,
             'display': f"{a.name} ({bal:,.2f})",
@@ -677,11 +738,25 @@ def transactions_view(request):
     for t in items:
         meta = accounts_meta.get(t.account_id)
         t.account_balance_str = meta['balance_str'] if meta else '0.00'
+        t.is_creditor_disbursement = hasattr(t, 'creditor_disbursement_of') and t.creditor_disbursement_of is not None
+
+    base_tx_url = reverse('transactions')
+    current_filter_url = f"{base_tx_url}?{current_filter_query}" if current_filter_query else base_tx_url
+    default_tx_date_iso = filter_date.isoformat() if filter_mode == 'day' else today.isoformat()
 
     ctx = {
         **_base_context('transactions'),
         'today_iso': today.isoformat(),
+        'yesterday_iso': yesterday.isoformat(),
+        'current_month': today.strftime('%Y-%m'),
+        'default_tx_date_iso': default_tx_date_iso,
         'month': month,
+        'filter_mode': filter_mode,
+        'filter_date_iso': filter_date.isoformat() if filter_date else yesterday.isoformat(),
+        'start_date_iso': start_date.isoformat() if start_date else '',
+        'end_date_iso': end_date.isoformat() if end_date else '',
+        'filter_label': filter_label,
+        'current_filter_url': current_filter_url,
         'items': items,
         'active_accounts': active_accounts,
         'default_account': default_account,
@@ -711,7 +786,7 @@ def transactions_add(request):
         fee = _parse_decimal(fee_raw, 'fee', allow_zero=True) if fee_raw else Decimal('0')
     except ValueError as exc:
         messages.error(request, str(exc))
-        return redirect('transactions')
+        return _safe_redirect(request, 'transactions')
 
     account = get_object_or_404(Account, pk=acct_id, user=request.user) if acct_id else resolve_default_account(request.user)
     to_account = None
@@ -720,11 +795,11 @@ def transactions_add(request):
     if kind == 'transfer':
         if not to_acct_id:
             messages.error(request, 'Pick a destination account for the transfer.')
-            return redirect('transactions')
+            return _safe_redirect(request, 'transactions')
         to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
         if to_account.pk == account.pk:
             messages.error(request, 'Pick two different accounts for a transfer.')
-            return redirect('transactions')
+            return _safe_redirect(request, 'transactions')
     elif kind == 'expense' and cat_id:
         spent_category = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
         existing = _find_duplicate_category_tx(request.user, tx_date, spent_category, account)
@@ -735,7 +810,7 @@ def transactions_add(request):
                 f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
                 f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
             )
-            return redirect('transactions')
+            return _safe_redirect(request, 'transactions')
 
     if kind == 'income':
         fee = Decimal('0')
@@ -744,7 +819,7 @@ def transactions_add(request):
         bal_err = _validate_account_balance(account, amount + fee)
         if bal_err:
             messages.error(request, bal_err)
-            return redirect('transactions')
+            return _safe_redirect(request, 'transactions')
         fee_bcat_id = (request.POST.get('fee_budget_category') or '').strip()
         fee_budget_category = (
             get_object_or_404(BudgetCategory, pk=int(fee_bcat_id), user=request.user)
@@ -767,7 +842,7 @@ def transactions_add(request):
         is_active=True,
     )
     messages.success(request, f'{kind.capitalize()} recorded.')
-    return redirect('transactions')
+    return _safe_redirect(request, 'transactions')
 
 
 @login_required
@@ -786,7 +861,8 @@ def transactions_edit(request, pk):
         messages.error(request, str(exc))
         return _safe_redirect(request, 'transactions')
 
-    if tx.kind == 'adjustment' or tx.debt_id:
+    linked_disbursement = Creditor.objects.filter(disbursement_tx=tx).first()
+    if tx.kind == 'adjustment' or tx.debt_id or tx.creditor_id or linked_disbursement:
         kind = tx.kind
     else:
         kind = request.POST.get('kind', tx.kind)
@@ -794,7 +870,9 @@ def transactions_edit(request, pk):
             kind = tx.kind
 
     acct_id = (request.POST.get('account') or '').strip()
-    if acct_id:
+    if tx.creditor_id:
+        account = tx.account
+    elif acct_id:
         account = get_object_or_404(Account, pk=acct_id, user=request.user)
     else:
         account = tx.account or resolve_default_account(request.user)
@@ -804,14 +882,21 @@ def transactions_edit(request, pk):
     fee_budget_category = None
 
     if kind == 'transfer':
-        to_acct_id = (request.POST.get('to_account') or '').strip()
-        if not to_acct_id:
-            messages.error(request, 'Pick a destination account for the transfer.')
-            return _safe_redirect(request, 'transactions')
-        to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
-        if account and to_account.pk == account.pk:
-            messages.error(request, 'Pick two different accounts for a transfer.')
-            return _safe_redirect(request, 'transactions')
+        if linked_disbursement:
+            to_account = tx.to_account
+        else:
+            to_acct_id = (request.POST.get('to_account') or '').strip()
+            if not to_acct_id:
+                if tx.creditor_id:
+                    to_account = None
+                else:
+                    messages.error(request, 'Pick a destination account for the transfer.')
+                    return _safe_redirect(request, 'transactions')
+            else:
+                to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
+                if account and to_account.pk == account.pk:
+                    messages.error(request, 'Pick two different accounts for a transfer.')
+                    return _safe_redirect(request, 'transactions')
     elif kind == 'income' or kind == 'adjustment':
         fee = Decimal('0')
     elif kind == 'expense':
@@ -842,7 +927,13 @@ def transactions_edit(request, pk):
             if debt_err:
                 messages.error(request, debt_err)
                 return _safe_redirect(request, 'transactions')
-        if kind in ('expense', 'transfer') or (kind == 'adjustment' and tx.adjustment_type == 'debit'):
+        if tx.creditor:
+            cred_err = _validate_creditor_payment_amount(tx.creditor, amount, existing_tx=tx)
+            if cred_err:
+                messages.error(request, cred_err)
+                return _safe_redirect(request, 'transactions')
+        is_non_liquid_source = bool(tx.creditor_id or (account and account.kind in ('debtors', 'creditors')))
+        if (kind in ('expense', 'transfer') and not is_non_liquid_source) or (kind == 'adjustment' and tx.adjustment_type == 'debit'):
             bal_err = _validate_account_balance(account, amount + fee, existing_tx=tx)
             if bal_err:
                 messages.error(request, bal_err)
@@ -932,7 +1023,13 @@ def transactions_toggle(request, pk):
             if err:
                 messages.error(request, f'Cannot activate: {err}')
                 return _safe_redirect(request, 'today')
-        if tx.kind in ('expense', 'transfer') and tx.account:
+        if tx.creditor:
+            err = _validate_creditor_payment_amount(tx.creditor, tx.amount)
+            if err:
+                messages.error(request, f'Cannot activate: {err}')
+                return _safe_redirect(request, 'today')
+        is_non_liquid_source = bool(tx.creditor_id or (tx.account and tx.account.kind in ('debtors', 'creditors')))
+        if tx.kind in ('expense', 'transfer') and tx.account and not is_non_liquid_source:
             bal_err = _validate_account_balance(tx.account, Decimal(tx.amount or 0) + Decimal(tx.fee or 0))
             if bal_err:
                 messages.error(request, f'Cannot activate: {bal_err}')
@@ -982,7 +1079,7 @@ def accounts_view(request):
         if a.is_pot and a.parent_id and a.parent_id not in top_level_ids
     ]
 
-    non_debtor_active = [a for a in active_accounts if a.kind != 'debtors']
+    non_debtor_active = [a for a in active_accounts if a.kind not in ('debtors', 'creditors')]
     funded_accounts = [a for a in non_debtor_active if Decimal(a.balance or 0) > 0]
     total_net_worth = sum((a.balance for a in non_debtor_active), Decimal('0'))
     total_liquid = sum((a.balance for a in non_debtor_active if not a.is_pot), Decimal('0'))
@@ -1516,7 +1613,7 @@ def _render_debts(request, default_tab='credits'):
     )
     active_accounts = list(
         Account.objects.filter(user=request.user, is_archived=False)
-        .exclude(kind='debtors')
+        .exclude(kind__in=('debtors', 'creditors'))
         .order_by('-is_default', 'name')
     )
     for a in active_accounts:
@@ -1606,13 +1703,12 @@ def debts_analysis(request):
     return _render_debts(request, default_tab='analysis')
 
 
-@login_required
-def debts_account_check(request):
+def _party_account_check(request, kind):
     name = (request.GET.get('name') or '').strip()
     if not name:
         return JsonResponse({'exists': False, 'account': None})
     acct = Account.objects.filter(
-        user=request.user, kind='debtors', name__iexact=name
+        user=request.user, kind=kind, name__iexact=name
     ).first()
     if not acct:
         return JsonResponse({'exists': False, 'account': None})
@@ -1626,23 +1722,33 @@ def debts_account_check(request):
     })
 
 
-@login_required
-@require_POST
-def debts_account_register(request):
+def _party_account_register(request, kind, fallback_url, label):
     name = (request.POST.get('name') or '').strip()
     account_number = (request.POST.get('account_number') or '').strip()
     if not name:
-        messages.error(request, 'Debtor account name is required.')
-        return _safe_redirect(request, 'debts')
+        messages.error(request, f'{label.capitalize()} account name is required.')
+        return _safe_redirect(request, fallback_url)
 
-    acct, created = resolve_or_register_debtor_account(
-        request.user, debtor_name=name, account_number=account_number
-    )
+    resolver = resolve_or_register_debtor_account if kind == 'debtors' else resolve_or_register_creditor_account
+    acct, created = resolver(request.user, account_number=account_number, **{
+        'debtor_name' if kind == 'debtors' else 'creditor_name': name,
+    })
     if created:
-        messages.success(request, f'Registered new debtor account "{acct.name}".')
+        messages.success(request, f'Registered new {label} account "{acct.name}".')
     else:
-        messages.info(request, f'Debtor account "{acct.name}" already exists — ready to link.')
-    return _safe_redirect(request, 'debts')
+        messages.info(request, f'{label.capitalize()} account "{acct.name}" already exists — ready to link.')
+    return _safe_redirect(request, fallback_url)
+
+
+@login_required
+def debts_account_check(request):
+    return _party_account_check(request, 'debtors')
+
+
+@login_required
+@require_POST
+def debts_account_register(request):
+    return _party_account_register(request, 'debtors', 'debts', 'debtor')
 
 
 @login_required
@@ -1767,6 +1873,21 @@ def _validate_debt_repayment_amount(debt, amount, existing_tx=None):
     return None
 
 
+def _validate_creditor_payment_amount(creditor, amount, existing_tx=None):
+    """Return an error string if amount cannot be applied to creditor's remaining balance, else None."""
+    remaining = Decimal(creditor.balance or 0)
+    if existing_tx and existing_tx.is_active and existing_tx.creditor_id == creditor.id:
+        remaining += Decimal(existing_tx.amount or 0)
+    if remaining <= 0:
+        return f'"{creditor.name}" is already settled.'
+    if amount > remaining:
+        return (
+            f'Payment amount ({amount:.2f}) cannot exceed the remaining balance '
+            f'({remaining:.2f}) for "{creditor.name}".'
+        )
+    return None
+
+
 def _record_debt_repayment(request, debt_id):
     debt = get_object_or_404(Debt, pk=debt_id, user=request.user)
     acct_id = request.POST.get('account')
@@ -1835,6 +1956,354 @@ def debts_delete(request, pk):
     debt.delete()
     messages.success(request, f'Debt "{name}" deleted.')
     return redirect('debts')
+
+
+# ---------------------------------------------------------------------------
+# Creditors (Receivables — People Who Have My Money, Payments, Analysis)
+# ---------------------------------------------------------------------------
+
+def _render_creditors(request, default_tab='records'):
+    today = timezone.localdate()
+    tab = request.GET.get('tab', default_tab)
+    if tab not in ('records', 'payments', 'analysis'):
+        tab = default_tab
+
+    creditors = list(
+        Creditor.objects.filter(user=request.user)
+        .select_related('account', 'source_account', 'disbursement_tx')
+        .order_by('-registration_date', '-id')
+    )
+    total_given = Decimal('0')
+    total_received = Decimal('0')
+    total_outstanding = Decimal('0')
+    active_creditors_count = 0
+
+    for c in creditors:
+        received = Decimal(c.total_received or 0)
+        bal = Decimal(c.balance or 0)
+        c.received_amount = received
+        c.remaining_str = f"{bal:.2f}"
+        c.is_overdue = bool(c.due_date and bal > 0 and c.due_date < today)
+        if c.principal and c.principal > 0:
+            pct = float(received / c.principal) * 100
+            c.received_pct = max(0, min(100, round(pct, 1)))
+        else:
+            c.received_pct = 0
+        total_given += c.principal
+        total_received += received
+        total_outstanding += bal
+        if bal > 0:
+            active_creditors_count += 1
+
+    unpaid_creditors = [c for c in creditors if c.balance > 0]
+
+    creditor_accounts = list(
+        Account.objects.filter(user=request.user, kind='creditors', is_archived=False)
+        .order_by('name')
+    )
+    active_accounts = list(
+        Account.objects.filter(user=request.user, is_archived=False)
+        .exclude(kind__in=('debtors', 'creditors'))
+        .order_by('-is_default', 'name')
+    )
+    for a in active_accounts:
+        a.balance_str = f"{Decimal(a.balance or 0):.2f}"
+    funded_accounts = [a for a in active_accounts if Decimal(a.balance or 0) > 0]
+    default_account = next((a for a in active_accounts if a.is_default), active_accounts[0] if active_accounts else None)
+
+    filter_creditor_raw = (request.GET.get('creditor') or '').strip()
+    filter_account_raw = (request.GET.get('creditor_account') or '').strip()
+    filter_year_raw = (request.GET.get('year') or '').strip()
+    show_voided = request.GET.get('show_voided') == '1'
+
+    filter_creditor_id = int(filter_creditor_raw) if filter_creditor_raw.isdigit() else None
+    filter_account_id = int(filter_account_raw) if filter_account_raw.isdigit() else None
+    filter_year = int(filter_year_raw) if filter_year_raw.isdigit() else None
+
+    payments_qs = (
+        Transaction.objects.filter(user=request.user, creditor__isnull=False)
+        .select_related('creditor__account', 'account', 'to_account')
+        .order_by('-transaction_date', '-id')
+    )
+    if not show_voided:
+        payments_qs = payments_qs.filter(is_active=True)
+    if filter_creditor_id:
+        payments_qs = payments_qs.filter(creditor_id=filter_creditor_id)
+    if filter_account_id:
+        payments_qs = payments_qs.filter(creditor__account_id=filter_account_id)
+    if filter_year:
+        payments_qs = payments_qs.filter(transaction_date__year=filter_year)
+
+    payments = list(payments_qs)
+    payments_total_active = sum((tx.amount for tx in payments if tx.is_active), Decimal('0'))
+
+    analysis = compute_creditor_analysis(request.user, year=request.GET.get('year'))
+    analysis_metric = request.GET.get('metric', 'both')
+    if analysis_metric not in ('both', 'given', 'received'):
+        analysis_metric = 'both'
+
+    ctx = {
+        **_base_context('creditors'),
+        'current_tab': tab,
+        'today_iso': today.isoformat(),
+        'creditors': creditors,
+        'unpaid_creditors': unpaid_creditors,
+        'creditor_accounts': creditor_accounts,
+        'active_accounts': active_accounts,
+        'funded_accounts': funded_accounts,
+        'default_account': default_account,
+        'total_given': total_given,
+        'total_received': total_received,
+        'total_outstanding': total_outstanding,
+        'active_creditors_count': active_creditors_count,
+        'payments': payments,
+        'payments_total_active': payments_total_active,
+        'filter_creditor_id': filter_creditor_id,
+        'filter_account_id': filter_account_id,
+        'filter_year': filter_year,
+        'show_voided': show_voided,
+        'preselect_creditor_id': filter_creditor_id,
+        'analysis': analysis,
+        'analysis_metric': analysis_metric,
+    }
+    return render(request, 'budget/creditors.html', ctx)
+
+
+@login_required
+def creditors_view(request):
+    return _render_creditors(request, default_tab='records')
+
+
+@login_required
+def creditors_payments(request):
+    return _render_creditors(request, default_tab='payments')
+
+
+@login_required
+def creditors_analysis(request):
+    return _render_creditors(request, default_tab='analysis')
+
+
+@login_required
+def creditors_account_check(request):
+    return _party_account_check(request, 'creditors')
+
+
+@login_required
+@require_POST
+def creditors_account_register(request):
+    return _party_account_register(request, 'creditors', 'creditors', 'creditor')
+
+
+@login_required
+@require_POST
+def creditors_add(request):
+    creditor_id = (request.POST.get('id') or '').strip()
+    name = (request.POST.get('name') or '').strip()
+    account_id = (request.POST.get('account') or '').strip()
+    creditor_name = (request.POST.get('creditor_account_name') or '').strip()
+    creditor_number = (request.POST.get('creditor_account_number') or '').strip()
+    source_acct_id = (request.POST.get('source_account') or '').strip()
+    reg_date = _parse_date(request.POST.get('registration_date'))
+    due_raw = (request.POST.get('due_date') or '').strip()
+    due_date = _parse_date(due_raw) if due_raw else None
+    comment = (request.POST.get('comment') or '').strip()
+
+    creditor_account, acct_created = resolve_or_register_creditor_account(
+        request.user,
+        account_id=account_id if account_id.isdigit() else None,
+        creditor_name=creditor_name,
+        account_number=creditor_number,
+    )
+
+    if not name and creditor_account:
+        name = creditor_account.name
+
+    if not name:
+        messages.error(request, 'Please select or register a creditor account, or enter a reference name.')
+        return redirect('creditors')
+
+    try:
+        principal = _parse_decimal(request.POST.get('principal'), 'amount given')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect('creditors')
+
+    source_account = None
+    if source_acct_id.isdigit():
+        source_account = get_object_or_404(Account, pk=int(source_acct_id), user=request.user)
+        if source_account.kind in ('debtors', 'creditors'):
+            messages.error(request, 'Please choose a valid liquid account to disburse from.')
+            return redirect('creditors')
+
+    if creditor_id:
+        creditor = get_object_or_404(Creditor, pk=creditor_id, user=request.user)
+        already_received = Decimal(creditor.total_received or 0)
+        if principal < already_received:
+            messages.error(
+                request,
+                f'Principal ({principal:.2f}) cannot be less than already received payments ({already_received:.2f}).'
+            )
+            return redirect('creditors')
+
+        if source_account:
+            bal_err = _validate_account_balance(source_account, principal, existing_tx=creditor.disbursement_tx)
+            if bal_err:
+                messages.error(request, bal_err)
+                return redirect('creditors')
+
+        creditor.name = name
+        creditor.account = creditor_account
+        creditor.source_account = source_account
+        creditor.principal = principal
+        creditor.registration_date = reg_date
+        creditor.due_date = due_date
+        creditor.comment = comment
+
+        if source_account:
+            desc = comment or f'Given to {name}'
+            if creditor.disbursement_tx:
+                dtx = creditor.disbursement_tx
+                dtx.kind = 'transfer'
+                dtx.account = source_account
+                dtx.to_account = creditor_account
+                dtx.amount = principal
+                dtx.transaction_date = reg_date
+                dtx.description = desc[:200]
+                dtx.is_active = True
+                dtx.save()
+            else:
+                creditor.disbursement_tx = Transaction.objects.create(
+                    user=request.user,
+                    kind='transfer',
+                    account=source_account,
+                    to_account=creditor_account,
+                    amount=principal,
+                    transaction_date=reg_date,
+                    description=desc[:200],
+                    is_active=True,
+                )
+        elif creditor.disbursement_tx:
+            old_tx = creditor.disbursement_tx
+            creditor.disbursement_tx = None
+            creditor.save()
+            old_tx.delete()
+            messages.success(request, f'Creditor "{creditor.name}" updated.')
+            return redirect('creditors')
+
+        creditor.save()
+        messages.success(request, f'Creditor "{creditor.name}" updated.')
+    else:
+        if source_account:
+            bal_err = _validate_account_balance(source_account, principal)
+            if bal_err:
+                messages.error(request, bal_err)
+                return redirect('creditors')
+
+        disbursement_tx = None
+        if source_account:
+            desc = comment or f'Given to {name}'
+            disbursement_tx = Transaction.objects.create(
+                user=request.user,
+                kind='transfer',
+                account=source_account,
+                to_account=creditor_account,
+                amount=principal,
+                transaction_date=reg_date,
+                description=desc[:200],
+                is_active=True,
+            )
+
+        Creditor.objects.create(
+            user=request.user,
+            account=creditor_account,
+            source_account=source_account,
+            disbursement_tx=disbursement_tx,
+            name=name,
+            principal=principal,
+            registration_date=reg_date,
+            due_date=due_date,
+            comment=comment,
+        )
+        suffix = f' (new creditor account "{creditor_account.name}" registered)' if acct_created else ''
+        messages.success(request, f'Creditor "{name}" registered{suffix}.')
+
+    return redirect('creditors')
+
+
+def _record_creditor_payment(request, creditor_id):
+    creditor = get_object_or_404(Creditor, pk=creditor_id, user=request.user)
+    to_acct_id = (request.POST.get('to_account') or request.POST.get('account') or '').strip()
+    deposit_account = None
+    if to_acct_id:
+        deposit_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
+        if deposit_account.kind in ('debtors', 'creditors'):
+            messages.error(request, 'Please select a valid liquid account to deposit payment into.')
+            return _safe_redirect(request, 'creditors')
+
+    tx_date = _parse_date(request.POST.get('transaction_date'))
+    comment = (request.POST.get('comment') or request.POST.get('description') or '').strip()
+    description = comment or f'Payment from {creditor.name}'
+
+    try:
+        amount = _parse_decimal(request.POST.get('amount'), 'payment amount')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return _safe_redirect(request, 'creditors')
+
+    err = _validate_creditor_payment_amount(creditor, amount)
+    if err:
+        messages.error(request, err)
+        return _safe_redirect(request, 'creditors')
+
+    Transaction.objects.create(
+        user=request.user,
+        kind='transfer',
+        account=creditor.account,
+        to_account=deposit_account,
+        creditor=creditor,
+        amount=amount,
+        transaction_date=tx_date,
+        description=description[:200],
+        is_active=True,
+    )
+    if deposit_account:
+        messages.success(
+            request,
+            f'Recorded payment of {amount} from "{creditor.name}" into "{deposit_account.name}".'
+        )
+    else:
+        messages.success(
+            request,
+            f'Recorded payment of {amount} from "{creditor.name}" (existing balance; not added to any account).'
+        )
+    return _safe_redirect(request, 'creditors')
+
+
+@login_required
+@require_POST
+def creditors_receive(request, pk):
+    return _record_creditor_payment(request, pk)
+
+
+@login_required
+@require_POST
+def creditors_receive_form(request):
+    creditor_id = (request.POST.get('creditor') or '').strip()
+    if not creditor_id.isdigit():
+        messages.error(request, 'Please select a creditor to update payment for.')
+        return _safe_redirect(request, 'creditors_payments')
+    return _record_creditor_payment(request, int(creditor_id))
+
+
+@login_required
+@require_POST
+def creditors_delete(request, pk):
+    creditor = get_object_or_404(Creditor, pk=pk, user=request.user)
+    name = creditor.name
+    creditor.delete()
+    messages.success(request, f'Creditor "{name}" deleted.')
+    return redirect('creditors')
 
 
 # ---------------------------------------------------------------------------

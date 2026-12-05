@@ -55,6 +55,17 @@ urlpatterns = [
     path('debts/<int:pk>/repay/', views.debts_repay, name='debts_repay'),
     path('debts/<int:pk>/delete/', views.debts_delete, name='debts_delete'),
 
+    # Creditors (Money owed to user)
+    path('creditors/', views.creditors_view, name='creditors'),
+    path('creditors/payments/', views.creditors_payments, name='creditors_payments'),
+    path('creditors/analysis/', views.creditors_analysis, name='creditors_analysis'),
+    path('creditors/accounts/check/', views.creditors_account_check, name='creditors_account_check'),
+    path('creditors/accounts/register/', views.creditors_account_register, name='creditors_account_register'),
+    path('creditors/add/', views.creditors_add, name='creditors_add'),
+    path('creditors/receive/', views.creditors_receive_form, name='creditors_receive_form'),
+    path('creditors/<int:pk>/receive/', views.creditors_receive, name='creditors_receive'),
+    path('creditors/<int:pk>/delete/', views.creditors_delete, name='creditors_delete'),
+
     # Reports (Weekly Executive Summary)
     path('reports/weekly/', views.weekly_report_view, name='weekly_report'),
     path('reports/weekly/send-whatsapp/', views.weekly_report_send_whatsapp, name='weekly_report_send_whatsapp'),

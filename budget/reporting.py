@@ -472,7 +472,7 @@ def compute_weekly_executive_summary(user, week_str=None, reference_date=None):
     # Payer Account Snapshot
     active_accounts = list(
         Account.objects.filter(user=user, is_archived=False)
-        .exclude(kind='debtors')
+        .exclude(kind__in=('debtors', 'creditors'))
         .order_by('is_pot', '-is_default', 'name')
     )
     account_snapshots = []
