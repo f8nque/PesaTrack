@@ -156,6 +156,89 @@ class BudgetArchitectureTests(TestCase):
         self.assertEqual(res_overlap.status_code, 200)
         self.assertEqual(res_overlap.context['current_budget'].id, overlap_b.id)
 
+    def test_dashboard_picks_most_recent_budget_containing_current_date(self):
+        group = BudgetGroupCategory.objects.create(user=self.user, name='UPKEEP', priority=1)
+        bcat = BudgetCategory.objects.create(user=self.user, grouping=group, name='Food', category_type='needs')
+        scat = SpentCategory.objects.create(user=self.user, budget_category=bcat, name='Groceries')
+        cash = Account.objects.create(
+            user=self.user, name='Cash', kind='cash', opening_balance=Decimal('50000.00'), is_default=True
+        )
+
+        # 1. Expired budget and future budget must be ignored
+        expired_b = Budget.objects.create(
+            user=self.user,
+            name='Expired Budget',
+            start_date=self.today - timedelta(days=20),
+            end_date=self.today - timedelta(days=1),
+            allocated_amount=Decimal('10000.00'),
+        )
+        BudgetItem.objects.create(budget=expired_b, budget_category=bcat, amount=Decimal('5000.00'))
+
+        future_b = Budget.objects.create(
+            user=self.user,
+            name='Future Budget',
+            start_date=self.today + timedelta(days=2),
+            end_date=self.today + timedelta(days=30),
+            allocated_amount=Decimal('40000.00'),
+        )
+        BudgetItem.objects.create(budget=future_b, budget_category=bcat, amount=Decimal('20000.00'))
+
+        res_none = self.client.get('/dashboard/')
+        self.assertEqual(res_none.status_code, 200)
+        self.assertIsNone(res_none.context['s']['budget_id'])
+
+        # 2. Cross-month budget (started last month, ends in future) IS picked
+        cross_start = self.today - timedelta(days=35)
+        cross_end = self.today + timedelta(days=5)
+        cross_b = Budget.objects.create(
+            user=self.user,
+            name='Cross-Month Budget',
+            start_date=cross_start,
+            end_date=cross_end,
+            allocated_amount=Decimal('30000.00'),
+        )
+        BudgetItem.objects.create(budget=cross_b, budget_category=bcat, amount=Decimal('12000.00'))
+        Transaction.objects.create(
+            user=self.user, kind='expense', account=cash, spent_category=scat,
+            amount=Decimal('1500.00'), transaction_date=cross_start + timedelta(days=1),
+            description='Last month spend in cross budget', is_active=True,
+        )
+
+        res_cross = self.client.get('/dashboard/')
+        self.assertEqual(res_cross.status_code, 200)
+        self.assertEqual(res_cross.context['s']['budget_id'], cross_b.id)
+        self.assertEqual(res_cross.context['s']['budget'][0]['actual'], 1500.0)
+        self.assertContains(res_cross, 'Cross-Month Budget')
+
+        # 3. A more recent active budget covering today wins over the older active one
+        recent_b = Budget.objects.create(
+            user=self.user,
+            name='Recent Active Budget',
+            start_date=self.today - timedelta(days=2),
+            end_date=self.today + timedelta(days=10),
+            allocated_amount=Decimal('25000.00'),
+        )
+        BudgetItem.objects.create(budget=recent_b, budget_category=bcat, amount=Decimal('8000.00'))
+
+        res_recent = self.client.get('/dashboard/')
+        self.assertEqual(res_recent.status_code, 200)
+        self.assertEqual(res_recent.context['s']['budget_id'], recent_b.id)
+        self.assertEqual(res_recent.context['s']['budget'][0]['actual'], 0.0)
+
+        # 4. Same start_date tiebreaker: newest (highest id) wins
+        newer_same_start = Budget.objects.create(
+            user=self.user,
+            name='Newest Same-Start Budget',
+            start_date=self.today - timedelta(days=2),
+            end_date=self.today + timedelta(days=15),
+            allocated_amount=Decimal('28000.00'),
+        )
+        BudgetItem.objects.create(budget=newer_same_start, budget_category=bcat, amount=Decimal('9000.00'))
+
+        res_tie = self.client.get('/dashboard/')
+        self.assertEqual(res_tie.status_code, 200)
+        self.assertEqual(res_tie.context['s']['budget_id'], newer_same_start.id)
+
     def test_restrict_one_entry_per_category_and_date(self):
         cash = Account.objects.create(
             user=self.user, name='Cash', kind='cash', opening_balance=Decimal('10000.00'), is_default=True

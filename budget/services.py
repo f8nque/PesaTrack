@@ -1,4 +1,5 @@
 import calendar
+from datetime import date
 from decimal import Decimal
 from django.db import models, transaction
 from django.db.models import Sum
@@ -76,9 +77,20 @@ def compute_summary(user, month_str=None):
     spent = f(exp.filter(debt__isnull=True)) + linked_adj_debit + linked_fees
     debt_paid = f(exp.filter(debt__isnull=False))
 
-    active_budget = Budget.objects.filter(
-        user=user, start_date__year=y, start_date__month=m
-    ).first()
+    if y == today.year and m == today.month:
+        active_budget = (
+            Budget.objects.filter(user=user, start_date__lte=today, end_date__gte=today)
+            .order_by('-start_date', '-id')
+            .first()
+        )
+    else:
+        month_start = date(y, m, 1)
+        month_end = date(y, m, calendar.monthrange(y, m)[1])
+        active_budget = (
+            Budget.objects.filter(user=user, start_date__lte=month_end, end_date__gte=month_start)
+            .order_by('-start_date', '-id')
+            .first()
+        )
 
     budget_items = []
     allocated_amount = 0.0
@@ -86,11 +98,15 @@ def compute_summary(user, month_str=None):
 
     if active_budget:
         allocated_amount = float(active_budget.allocated_amount)
+        budget_txs = tx_qs.filter(
+            transaction_date__gte=active_budget.start_date,
+            transaction_date__lte=active_budget.end_date,
+        )
         items = active_budget.items.select_related('budget_category__grouping').order_by(
             'budget_category__grouping__priority', 'budget_category__name'
         )
         for item in items:
-            actual = float(compute_budget_category_actual(inm, item.budget_category))
+            actual = float(compute_budget_category_actual(budget_txs, item.budget_category))
             planned = float(item.amount)
             budget_items.append({
                 'id': item.id,
@@ -136,6 +152,8 @@ def compute_summary(user, month_str=None):
         'budget': budget_items,
         'budget_id': active_budget.id if active_budget else None,
         'budget_name': active_budget.name if active_budget else None,
+        'budget_start': active_budget.start_date if active_budget else None,
+        'budget_end': active_budget.end_date if active_budget else None,
         'total_balance': total_balance,
         'liquid_balance': liquid_balance,
         'pots_balance': pots_balance,

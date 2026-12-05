@@ -74,7 +74,14 @@
 
   <!-- Budget Remaining -->
   <section class="space-y-3">
-    <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Budget remaining</h2>
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Budget remaining</h2>
+      {% if s.budget_name %}
+        <span class="text-xs font-medium text-slate-500 dark:text-slate-400">
+          {{ s.budget_name }} ({{ s.budget_start|date:"Y-m-d" }} &ndash; {{ s.budget_end|date:"Y-m-d" }})
+        </span>
+      {% endif %}
+    </div>
 
     {% if not s.budget %}
       <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
