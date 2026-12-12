@@ -1371,7 +1371,7 @@ def budget_view(request):
     today = timezone.localdate()
     budgets = list(Budget.objects.filter(user=request.user).order_by('-start_date', '-id'))
     budget_cats = list(
-        BudgetCategory.objects.filter(user=request.user)
+        BudgetCategory.objects.filter(user=request.user, is_active=True)
         .select_related('grouping')
         .order_by('grouping__priority', 'name')
     )
@@ -1389,6 +1389,15 @@ def budget_view(request):
 
     grouped_items = []
     actual_spent_period = Decimal('0')
+    burn_rate_pct = 0.0
+    type_breakdown = {
+        'needs_total': Decimal('0'),
+        'wants_total': Decimal('0'),
+        'savings_total': Decimal('0'),
+        'needs_pct': 0.0,
+        'wants_pct': 0.0,
+        'savings_pct': 0.0,
+    }
 
     if current_budget:
         period_txs = Transaction.objects.filter(
@@ -1423,22 +1432,30 @@ def budget_view(request):
         items = current_budget.items.select_related('budget_category__grouping').order_by(
             'budget_category__grouping__priority', 'budget_category__name'
         )
+        type_totals = {'needs': Decimal('0'), 'wants': Decimal('0'), 'savings': Decimal('0')}
         for item in items:
             if item.budget_category:
                 actual = compute_budget_category_actual(period_txs, item.budget_category)
                 grp_id = item.budget_category.grouping_id
+                cat_type = item.budget_category.category_type
             else:
                 actual = Decimal('0')
                 grp_id = None
+                cat_type = 'needs'
 
             planned = item.amount or Decimal('0')
+            if cat_type in type_totals:
+                type_totals[cat_type] += planned
+            else:
+                type_totals['needs'] += planned
+
             pct = min(100, round(float(actual) / float(planned) * 100)) if planned else 0
             item_row = {
                 'id': item.id,
                 'budget_id': current_budget.id,
                 'budget_category_id': item.budget_category_id,
                 'budget_category_name': item.budget_category.name if item.budget_category else 'Unassigned',
-                'category_type': item.budget_category.category_type if item.budget_category else 'needs',
+                'category_type': cat_type,
                 'amount': planned,
                 'actual_spent': actual,
                 'pct': pct,
@@ -1462,6 +1479,24 @@ def budget_view(request):
 
         grouped_items = [g for g in groups_map.values() if g['items']]
 
+        total_planned = sum(type_totals.values(), Decimal('0'))
+        type_breakdown = {
+            'needs_total': type_totals['needs'],
+            'wants_total': type_totals['wants'],
+            'savings_total': type_totals['savings'],
+            'needs_pct': round(float(type_totals['needs']) / float(total_planned) * 100, 1) if total_planned > 0 else 0.0,
+            'wants_pct': round(float(type_totals['wants']) / float(total_planned) * 100, 1) if total_planned > 0 else 0.0,
+            'savings_pct': round(float(type_totals['savings']) / float(total_planned) * 100, 1) if total_planned > 0 else 0.0,
+        }
+
+        allocated_amt = current_budget.allocated_amount or Decimal('0')
+        budget_cap = allocated_amt if allocated_amt > 0 else total_planned
+        burn_rate_pct = (
+            round(float(actual_spent_period) / float(budget_cap) * 100, 1)
+            if budget_cap > 0
+            else 0.0
+        )
+
     month_first = today.replace(day=1)
     last_day_num = calendar.monthrange(today.year, today.month)[1]
     month_last = today.replace(day=last_day_num)
@@ -1477,6 +1512,8 @@ def budget_view(request):
         'budget_categories': budget_cats,
         'grouped_items': grouped_items,
         'actual_spent_period': actual_spent_period,
+        'burn_rate_pct': burn_rate_pct,
+        'type_breakdown': type_breakdown,
     }
     return render(request, 'budget/budget.html', ctx)
 
@@ -1549,6 +1586,9 @@ def budget_item_save(request):
             messages.error(request, 'Please select a Budget Category.')
             return redirect(f"{reverse('budget')}?budget={b.id}")
         bcat = get_object_or_404(BudgetCategory, pk=bcat_id, user=request.user)
+        if not bcat.is_active:
+            messages.error(request, f'"{bcat.name}" is deactivated and cannot be added to a budget.')
+            return redirect(f"{reverse('budget')}?budget={b.id}")
         try:
             BudgetItem.objects.create(
                 budget=b,

@@ -2416,3 +2416,117 @@ class CreditorSectionTests(TestCase):
         res_del = self.client.post(f'/creditors/{c2.id}/delete/', follow=True)
         self.assertEqual(res_del.status_code, 200)
         self.assertFalse(Creditor.objects.filter(pk=c2.id).exists())
+
+    def test_budget_deactivated_category_type_breakdown_and_burn_rate(self):
+        acct = Account.objects.create(
+            user=self.user, name='Cash', kind='cash', opening_balance=Decimal('100000.00'), is_default=True
+        )
+        grp = BudgetGroupCategory.objects.create(user=self.user, name='ESSENTIALS', priority=1)
+        bcat_needs = BudgetCategory.objects.create(
+            user=self.user, grouping=grp, name='Groceries', category_type='needs', is_active=True
+        )
+        bcat_wants = BudgetCategory.objects.create(
+            user=self.user, grouping=grp, name='Dining Out', category_type='wants', is_active=True
+        )
+        bcat_savings = BudgetCategory.objects.create(
+            user=self.user, grouping=grp, name='Emergency Fund', category_type='savings', is_active=True
+        )
+        bcat_inactive = BudgetCategory.objects.create(
+            user=self.user, grouping=grp, name='Archived Hobby', category_type='wants', is_active=False
+        )
+        scat_groceries = SpentCategory.objects.create(
+            user=self.user, budget_category=bcat_needs, name='Supermarket'
+        )
+
+        cur_start = self.today.replace(day=1)
+        cur_end = (cur_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        budget = Budget.objects.create(
+            user=self.user,
+            name='Active Monthly Budget',
+            description='Household 50/30/20 test plan',
+            start_date=cur_start,
+            end_date=cur_end,
+            allocated_amount=Decimal('20000.00'),
+        )
+        BudgetItem.objects.create(budget=budget, budget_category=bcat_needs, amount=Decimal('10000.00'))
+        BudgetItem.objects.create(budget=budget, budget_category=bcat_wants, amount=Decimal('6000.00'))
+        BudgetItem.objects.create(budget=budget, budget_category=bcat_savings, amount=Decimal('4000.00'))
+
+        # Second budget with different split and allocated_amount=0 (falls back to planned sum for burn rate)
+        prev_end = cur_start - timedelta(days=1)
+        prev_start = prev_end.replace(day=1)
+        other_budget = Budget.objects.create(
+            user=self.user,
+            name='Previous Budget',
+            description='Savings-heavy month',
+            start_date=prev_start,
+            end_date=prev_end,
+            allocated_amount=Decimal('0.00'),
+        )
+        BudgetItem.objects.create(budget=other_budget, budget_category=bcat_needs, amount=Decimal('2000.00'))
+        BudgetItem.objects.create(budget=other_budget, budget_category=bcat_savings, amount=Decimal('8000.00'))
+
+        # Record 5,000 spend in active budget period -> 25% burn rate on 20,000 allocated
+        Transaction.objects.create(
+            user=self.user,
+            kind='expense',
+            account=acct,
+            spent_category=scat_groceries,
+            amount=Decimal('5000.00'),
+            transaction_date=self.today,
+            description='Weekly groceries',
+            is_active=True,
+        )
+
+        res = self.client.get('/budget/')
+        self.assertEqual(res.status_code, 200)
+
+        # 1. Deactivated category must not show up in Add budget item linked budget category dropdown
+        dropdown_ids = [c.id for c in res.context['budget_categories']]
+        self.assertIn(bcat_needs.id, dropdown_ids)
+        self.assertNotIn(bcat_inactive.id, dropdown_ids)
+        self.assertNotContains(res, f'<option value="{bcat_inactive.id}">')
+
+        # Server-side guard also blocks adding deactivated category
+        res_post_inactive = self.client.post('/budget/item/save/', {
+            'budget': budget.id,
+            'budget_category': bcat_inactive.id,
+            'amount': '500.00',
+        })
+        self.assertEqual(res_post_inactive.status_code, 302)
+        self.assertFalse(BudgetItem.objects.filter(budget=budget, budget_category=bcat_inactive).exists())
+
+        # 2. Needs / Wants / Savings percentages calculated and displayed next to Budget Description
+        self.assertEqual(res.context['type_breakdown']['needs_pct'], 50.0)
+        self.assertEqual(res.context['type_breakdown']['wants_pct'], 30.0)
+        self.assertEqual(res.context['type_breakdown']['savings_pct'], 20.0)
+        self.assertContains(res, 'Household 50/30/20 test plan')
+        self.assertContains(res, 'Needs 50%')
+        self.assertContains(res, 'Wants 30%')
+        self.assertContains(res, 'Savings 20%')
+
+        # 3. Burn rate percentage next to Actual Spent in Period
+        self.assertEqual(res.context['burn_rate_pct'], 25.0)
+        self.assertContains(res, '25% Burn Rate')
+
+        # Verify switching to another budget computes its own percentages & fallback burn rate
+        Transaction.objects.create(
+            user=self.user,
+            kind='expense',
+            account=acct,
+            spent_category=scat_groceries,
+            amount=Decimal('12500.00'),
+            transaction_date=prev_start,
+            description='Prior month big expense',
+            is_active=True,
+        )
+        res_other = self.client.get(f'/budget/?budget={other_budget.id}')
+        self.assertEqual(res_other.status_code, 200)
+        self.assertEqual(res_other.context['type_breakdown']['needs_pct'], 20.0)
+        self.assertEqual(res_other.context['type_breakdown']['wants_pct'], 0.0)
+        self.assertEqual(res_other.context['type_breakdown']['savings_pct'], 80.0)
+        self.assertContains(res_other, 'Needs 20%')
+        self.assertContains(res_other, 'Wants 0%')
+        self.assertContains(res_other, 'Savings 80%')
+        self.assertEqual(res_other.context['burn_rate_pct'], 125.0)
+        self.assertContains(res_other, '125% Burn Rate')

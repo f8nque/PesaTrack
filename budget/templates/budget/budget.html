@@ -60,10 +60,21 @@
     <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] px-4 py-3.5 shadow-sm">
       <div class="min-w-0">
         <h2 class="m-0 mb-0.5 text-lg font-bold text-slate-900 dark:text-slate-50 break-words">{{ current_budget.name }}</h2>
-        <p class="m-0 text-sm text-slate-600 dark:text-slate-400 break-words">
+        <div class="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 dark:text-slate-400 break-words">
           <span>{{ current_budget.start_date|date:"M j, Y" }} &mdash; {{ current_budget.end_date|date:"M j, Y" }}</span>
-          {% if current_budget.description %} &bull; {{ current_budget.description }}{% endif %}
-        </p>
+          {% if current_budget.description %}<span>&bull; {{ current_budget.description }}</span>{% endif %}
+          <span class="inline-flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35">
+              Needs {{ type_breakdown.needs_pct|floatformat:"-1" }}%
+            </span>
+            <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-purple-500/15 text-purple-700 dark:text-purple-400 border-purple-500/35">
+              Wants {{ type_breakdown.wants_pct|floatformat:"-1" }}%
+            </span>
+            <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35">
+              Savings {{ type_breakdown.savings_pct|floatformat:"-1" }}%
+            </span>
+          </span>
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
         <button
@@ -104,7 +115,12 @@
       </div>
 
       <div class="min-w-0 flex flex-col rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
-        <span class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">Actual Spent in Period</span>
+        <div class="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">Actual Spent in Period</span>
+          <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold border {% if burn_rate_pct > 100 %}bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35{% elif burn_rate_pct >= 80 %}bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35{% else %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35{% endif %}">
+            {{ burn_rate_pct|floatformat:"-1" }}% Burn Rate
+          </span>
+        </div>
         <div class="mb-0.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50 break-words">{{ actual_spent_period|money }}</div>
         <span class="text-xs text-slate-400 dark:text-slate-500">Recorded expenses in timeframe</span>
       </div>
@@ -200,6 +216,7 @@
                         class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer transition-colors"
                         data-item-id="{{ item.id }}"
                         data-item-bcat="{{ item.budget_category_id }}"
+                        data-item-bcat-label="{{ item.budget_category_name|escapejs }}"
                         data-item-amount="{{ item.amount }}"
                         data-item-reason="{{ item.reason|escapejs }}"
                         onclick="openEditItemModal(this)"
@@ -344,13 +361,19 @@
     {% endif %}
   };
 
+  function clearTempInactiveOption(selectEl) {
+    var existingTemp = selectEl.querySelectorAll('option[data-temp-inactive="1"]');
+    existingTemp.forEach(function (opt) { opt.remove(); });
+  }
+
   window.openAddItemModal = function () {
     document.getElementById('item-modal-title').textContent = 'Add Budget Item';
     document.getElementById('item-submit-btn').textContent = 'Add Item';
     document.getElementById('item-id').value = '';
     var bcat = document.getElementById('item-bcat');
+    clearTempInactiveOption(bcat);
     bcat.disabled = false;
-    if (bcat.options.length > 1) bcat.selectedIndex = 1;
+    bcat.selectedIndex = bcat.options.length > 1 ? 1 : 0;
     document.getElementById('item-amount').value = '';
     document.getElementById('item-reason').value = '';
     window.openModal('budget-item-modal');
@@ -361,7 +384,16 @@
     document.getElementById('item-submit-btn').textContent = 'Save Changes';
     document.getElementById('item-id').value = btn.getAttribute('data-item-id');
     var bcat = document.getElementById('item-bcat');
-    bcat.value = btn.getAttribute('data-item-bcat');
+    clearTempInactiveOption(bcat);
+    var bcatId = btn.getAttribute('data-item-bcat');
+    if (bcatId && !bcat.querySelector('option[value="' + bcatId + '"]')) {
+      var tempOpt = document.createElement('option');
+      tempOpt.value = bcatId;
+      tempOpt.textContent = (btn.getAttribute('data-item-bcat-label') || 'Category') + ' (Inactive)';
+      tempOpt.setAttribute('data-temp-inactive', '1');
+      bcat.appendChild(tempOpt);
+    }
+    bcat.value = bcatId;
     bcat.disabled = true;
     document.getElementById('item-amount').value = btn.getAttribute('data-item-amount');
     document.getElementById('item-reason').value = btn.getAttribute('data-item-reason') || '';
