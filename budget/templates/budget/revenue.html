@@ -1,0 +1,623 @@
+{% extends "budget/base.html" %}
+{% load budget_extras %}
+
+{% block title %}Revenue & Inflow — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-4">
+  <header class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="m-0 mb-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Revenue &amp; Inflows</h1>
+      <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+        Define income sources (Salary, Services Rendered, Freelance, Business) and receive money directly into your accounts as inflow.
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+      <button
+        type="button"
+        onclick="openRevenueSourceModal()"
+        class="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+      >
+        <span>&#10133; Add Revenue Source</span>
+      </button>
+      {% if current_tab != 'sources' %}
+        <a
+          href="{% url 'revenue' %}"
+          class="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2.5 text-sm font-semibold text-white no-underline transition-colors"
+        >
+          <span>&#128181; Receive Money</span>
+        </a>
+      {% endif %}
+    </div>
+  </header>
+
+  <!-- Sub-navigation Tabs -->
+  <div class="flex flex-col sm:inline-flex sm:flex-row w-full sm:w-auto max-w-full gap-1 rounded-2xl sm:rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-1.5 sm:p-1 shadow-sm">
+    <a
+      href="{% url 'revenue' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'sources' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'sources' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">1</span>
+        <span class="truncate">Receive &amp; Sources</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ sources|length }})</span>
+    </a>
+    <a
+      href="{% url 'revenue_inflows' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'inflows' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'inflows' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">2</span>
+        <span class="truncate">Inflows Received</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ inflows|length }})</span>
+    </a>
+    <a
+      href="{% url 'revenue_analysis' %}"
+      class="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-2 whitespace-nowrap rounded-xl sm:rounded-full px-3.5 py-2 sm:py-1.5 text-sm no-underline transition-colors {% if current_tab == 'analysis' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-sm{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+    >
+      <span class="inline-flex items-center gap-2 min-w-0">
+        <span class="inline-flex items-center justify-center w-[18px] h-[18px] shrink-0 rounded-full text-[0.72rem] font-bold {% if current_tab == 'analysis' %}bg-white/20 text-white{% else %}bg-slate-200 dark:bg-white/15 text-slate-700 dark:text-slate-200{% endif %}">3</span>
+        <span class="truncate">Revenue Analysis</span>
+      </span>
+      <span class="text-xs opacity-80 shrink-0">({{ analysis.selected_year }})</span>
+    </a>
+  </div>
+
+  <!-- Executive KPI Summary -->
+  <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128181; This Month Inflow</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400 break-words">{{ month_inflow_total|money }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Active income received this month</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128200; All-Time Revenue</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-orange-600 dark:text-[#ff6b00] break-words">{{ all_time_inflow_total|money }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Cumulative inflow across accounts</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128188; Active Sources</span>
+      <span class="text-xl sm:text-2xl font-bold tracking-tight text-sky-600 dark:text-sky-400 break-words">{{ active_sources_count }}</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Salary, services, &amp; income streams</span>
+    </div>
+
+    <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] hover:border-orange-500 dark:hover:border-[#ff6b00] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm transition-all hover:-translate-y-0.5">
+      <span class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#127942; Top Source</span>
+      <span class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50 truncate">
+        {% if top_source %}{{ top_source.name }}{% else %}&mdash;{% endif %}
+      </span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">
+        {% if top_source %}{{ top_source.received_amount|money }} total{% else %}No inflows recorded yet{% endif %}
+      </span>
+    </div>
+  </section>
+
+  <!-- TAB 1: RECEIVE MONEY & MANAGE REVENUE SOURCES -->
+  {% if current_tab == 'sources' %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+        <div>
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">&#128181; Receive Money as Revenue (Inflow)</h2>
+          <p class="mt-0.5 mb-0 text-sm text-slate-600 dark:text-slate-400">
+            Pick an existing source (like Salary or a client service) or enter a new source inline. The amount is credited to your selected account and recorded as inflow.
+          </p>
+        </div>
+      </div>
+
+      {% if not liquid_accounts %}
+        <div class="rounded-[12px] border border-dashed border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-5 text-sm text-slate-600 dark:text-slate-400">
+          Create a bank, M-Pesa, or cash account first in <a href="{% url 'accounts' %}" class="font-semibold text-orange-600 dark:text-[#ff6b00] hover:underline">Accounts</a> so received revenue can be deposited into it.
+        </div>
+      {% else %}
+        <form method="post" action="{% url 'revenue_receive' %}" id="receive-revenue-form" class="m-0 flex flex-col gap-3">
+          {% csrf_token %}
+          <input type="hidden" name="next" value="{% url 'revenue' %}">
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-source">Revenue Source *</label>
+              <select name="revenue_source" id="rev-receive-source" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                <option value="">-- Create new source below --</option>
+                {% for s in active_sources %}
+                  <option value="{{ s.id }}">
+                    {{ s.source_type|revenue_type_icon }} {{ s.name }}{% if s.payer_name %} ({{ s.payer_name }}){% endif %}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-account">Receive Into Account *</label>
+              <select name="account" id="rev-receive-account" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" required>
+                {% for a in liquid_accounts %}
+                  <option value="{{ a.id }}" {% if default_account and a.id == default_account.id %}selected{% endif %}>
+                    {{ a.name }} ({{ a.balance|money }})
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-amount">Amount Received ({{ currency }}) *</label>
+              <input type="number" name="amount" id="rev-receive-amount" step="0.01" min="0.01" placeholder="0.00" required class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            </div>
+          </div>
+
+          <div id="rev-inline-source-fields" class="grid grid-cols-1 lg:grid-cols-3 gap-3 rounded-[12px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-new-source-name">New Source Name *</label>
+              <input type="text" name="new_source_name" id="rev-new-source-name" placeholder="e.g. Monthly Salary, Website Build" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500">
+            </div>
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-new-source-type">Source Category</label>
+              <select name="source_type" id="rev-new-source-type" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                {% for st in source_types %}
+                  <option value="{{ st.id }}">{{ st.icon }} {{ st.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-new-payer-name">Payer / Client / Employer (optional)</label>
+              <input type="text" name="payer_name" id="rev-new-payer-name" placeholder="e.g. Acme Corp, Jane Doe" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-date">Date Received *</label>
+              <input type="date" name="transaction_date" id="rev-receive-date" value="{{ today_iso }}" required class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-fee">Receiving Fee / Deduction (optional)</label>
+              <input type="number" name="fee" id="rev-receive-fee" step="0.01" min="0" placeholder="0.00" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            </div>
+
+            <div class="min-w-0 flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="rev-receive-desc">Description / Reference (optional)</label>
+              <input type="text" name="description" id="rev-receive-desc" placeholder="e.g. December Salary, Logo Design Invoice #12" class="w-full min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-orange-500">
+            </div>
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button
+              type="submit"
+              class="w-full sm:w-auto inline-flex items-center justify-center rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2.5 sm:py-2 text-sm font-semibold text-white cursor-pointer transition-colors"
+            >Record Inflow</button>
+          </div>
+        </form>
+      {% endif %}
+    </section>
+
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Registered Revenue Sources</h2>
+        <button
+          type="button"
+          onclick="openRevenueSourceModal()"
+          class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-3.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+        >&#10133; New Source</button>
+      </div>
+
+      {% if not sources %}
+        <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+          <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No revenue sources registered yet</h3>
+          <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Add a source like "Salary" or "Freelance Service" above to organize and track your inflows.</p>
+        </div>
+      {% else %}
+        <div class="flex flex-col gap-3">
+          {% for s in sources %}
+            <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm {% if not s.is_active %}opacity-60{% endif %}">
+              <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-start justify-between gap-2.5 sm:gap-3">
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-lg">{{ s.source_type|revenue_type_icon }}</span>
+                    <strong class="text-base font-bold text-slate-900 dark:text-slate-50 break-words">{{ s.name }}</strong>
+                    <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35">{{ s.source_type|revenue_type_name }}</span>
+                    {% if s.payer_name %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/25">From: {{ s.payer_name }}</span>
+                    {% endif %}
+                    {% if s.default_account %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35">&rarr; {{ s.default_account.name }}</span>
+                    {% endif %}
+                    {% if not s.is_active %}
+                      <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30">Archived</span>
+                    {% endif %}
+                  </div>
+                  {% if s.description %}
+                    <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400 break-words">{{ s.description }}</p>
+                  {% endif %}
+                </div>
+
+                <div class="text-left sm:text-right shrink-0">
+                  <div class="text-base font-bold text-emerald-600 dark:text-emerald-400">
+                    +{{ s.received_amount|money }}
+                  </div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">
+                    This month: {{ s.month_amount|money }} &bull; {{ s.received_tx_count }} receipt{{ s.received_tx_count|pluralize }}
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-end gap-1.5 mt-3 pt-2.5 border-t border-slate-100 dark:border-white/[0.06]">
+                {% if s.is_active and liquid_accounts %}
+                  <button
+                    type="button"
+                    onclick="selectSourceToReceive({{ s.id }})"
+                    class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer transition-colors"
+                  >
+                    &#128181; Receive
+                  </button>
+                {% endif %}
+                <a
+                  href="{% url 'revenue_inflows' %}?source={{ s.id }}"
+                  class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+                >
+                  Inflows
+                </a>
+                <button
+                  type="button"
+                  onclick="openRevenueSourceModal({{ s.id }})"
+                  class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
+                >
+                  Edit
+                </button>
+                <form method="post" action="{% url 'revenue_source_toggle' s.id %}" class="m-0 inline-flex items-center">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{% url 'revenue' %}">
+                  <button
+                    type="submit"
+                    class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+                  >{% if s.is_active %}Archive{% else %}Activate{% endif %}</button>
+                </form>
+                <form method="post" action="{% url 'revenue_source_delete' s.id %}" class="m-0 inline-flex items-center" onsubmit="return confirm('Delete this revenue source? Past inflow transactions will remain as General Income.');">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{% url 'revenue' %}">
+                  <button
+                    type="submit"
+                    class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer transition-colors"
+                  >Delete</button>
+                </form>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+  <!-- TAB 2: INFLOW HISTORY -->
+  {% elif current_tab == 'inflows' %}
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Inflows Received</h2>
+        <div class="inline-flex items-center gap-2 rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] px-3.5 py-1.5 text-xs shadow-sm">
+          <span class="text-slate-600 dark:text-slate-400">Active Total Shown:</span>
+          <strong class="font-bold text-emerald-600 dark:text-emerald-400">{{ inflows_total_active|money }}</strong>
+        </div>
+      </div>
+
+      <form method="get" action="{% url 'revenue_inflows' %}" class="m-0 grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2">
+        <select name="source" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All Revenue Sources</option>
+          <option value="general" {% if filter_source_id == 'general' %}selected{% endif %}>General / Unspecified Income</option>
+          {% for s in sources %}
+            <option value="{{ s.id }}" {% if filter_source_id == s.id %}selected{% endif %}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+
+        <select name="account" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All Receiving Accounts</option>
+          {% for a in liquid_accounts %}
+            <option value="{{ a.id }}" {% if filter_account_id == a.id %}selected{% endif %}>{{ a.name }}</option>
+          {% endfor %}
+        </select>
+
+        <select name="year" class="w-full sm:w-auto min-w-0 max-w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 sm:py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">All Years</option>
+          {% for yr in analysis.available_years %}
+            <option value="{{ yr }}" {% if filter_year == yr %}selected{% endif %}>{{ yr }}</option>
+          {% endfor %}
+        </select>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="flex items-center gap-2 cursor-pointer text-sm text-slate-700 dark:text-slate-300 px-1">
+            <input type="checkbox" name="show_voided" value="1" class="w-4 h-4 accent-[#ff6b00]" {% if show_voided %}checked{% endif %}>
+            <span>Show voided</span>
+          </label>
+          <button
+            type="submit"
+            class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+          >Filter</button>
+          {% if filter_source_id or filter_account_id or filter_year or show_voided %}
+            <a
+              href="{% url 'revenue_inflows' %}"
+              class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+            >Reset</a>
+          {% endif %}
+        </div>
+      </form>
+
+      {% if not inflows %}
+        <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+          <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No inflows recorded yet</h3>
+          <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Receive money from a revenue source in Tab 1 or on the Accounts page to see inflow history here.</p>
+        </div>
+      {% else %}
+        <div class="max-w-full rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] overflow-x-auto shadow-sm">
+          <table class="w-full border-collapse text-sm">
+            <thead>
+              <tr>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Date</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Revenue Source</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Deposited Into</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">Amount</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Description</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Status</th>
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3 py-2.5 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for tx in inflows %}
+                <tr class="hover:bg-slate-50 dark:hover:bg-white/[0.02] {% if not tx.is_active %}opacity-55{% endif %}">
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 whitespace-nowrap">{{ tx.transaction_date|date:"Y-m-d" }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] whitespace-nowrap">
+                    {% if tx.revenue_source %}
+                      <span class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35">
+                        {{ tx.revenue_source.source_type|revenue_type_icon }} {{ tx.revenue_source.name }}
+                      </span>
+                    {% else %}
+                      <span class="text-xs text-slate-400 dark:text-slate-500">General Income</span>
+                    {% endif %}
+                  </td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 whitespace-nowrap">{{ tx.account.name|default:"—" }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                    +{{ tx.amount|money }}
+                    {% if tx.fee and tx.fee > 0 %}
+                      <div class="text-[0.7rem] font-normal text-slate-400 dark:text-slate-500">Fee: -{{ tx.fee|money }}</div>
+                    {% endif %}
+                  </td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-slate-600 dark:text-slate-400 whitespace-nowrap">{{ tx.description|default:"—" }}</td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] whitespace-nowrap">
+                    <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold border {% if tx.is_active %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35{% else %}bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30{% endif %}">
+                      {% if tx.is_active %}Active{% else %}Voided{% endif %}
+                    </span>
+                  </td>
+                  <td class="px-3 py-2 border-b border-slate-100 dark:border-white/[0.06] text-right whitespace-nowrap">
+                    <div class="flex items-center justify-end gap-1.5">
+                      <form method="post" action="{% url 'transactions_toggle' tx.id %}" class="m-0 inline-flex items-center">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{% url 'revenue_inflows' %}">
+                        <button
+                          type="submit"
+                          class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] transition-colors"
+                        >{% if tx.is_active %}Void{% else %}Restore{% endif %}</button>
+                      </form>
+                      <form method="post" action="{% url 'transactions_delete' tx.id %}" class="m-0 inline-flex items-center" onsubmit="return confirm('Delete this inflow transaction?');">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{% url 'revenue_inflows' %}">
+                        <button
+                          type="submit"
+                          class="inline-flex items-center justify-center whitespace-nowrap leading-none rounded-full border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer transition-colors"
+                        >Delete</button>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+    </div>
+
+  <!-- TAB 3: REVENUE ANALYSIS (SOURCES VS MONTHS) -->
+  {% else %}
+    <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-3.5 sm:p-4 shadow-sm space-y-4">
+      <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Revenue Analysis ({{ analysis.selected_year }})</h2>
+          <p class="mt-0.5 mb-0 text-sm text-slate-600 dark:text-slate-400">
+            Monthly breakdown of inflows received per revenue source for {{ analysis.selected_year }}.
+          </p>
+        </div>
+
+        <form method="get" action="{% url 'revenue_analysis' %}" class="m-0 flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-analysis-year">Year:</label>
+          <select name="year" id="rev-analysis-year" onchange="this.form.submit()" class="min-w-0 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-1.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            {% for yr in analysis.available_years %}
+              <option value="{{ yr }}" {% if yr == analysis.selected_year %}selected{% endif %}>{{ yr }}</option>
+            {% endfor %}
+          </select>
+        </form>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-emerald-500/40 bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128181; Inflow ({{ analysis.selected_year }})</span>
+          <span class="text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 break-words">{{ analysis.grand_year_total|money }}</span>
+        </div>
+        <div class="min-w-0 flex flex-col gap-1 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">&#128202; All-Time Inflow</span>
+          <span class="text-xl sm:text-2xl font-bold text-orange-600 dark:text-[#ff6b00] break-words">{{ analysis.grand_all_time_total|money }}</span>
+        </div>
+      </div>
+    </section>
+
+    {% if not analysis.rows %}
+      <div class="rounded-[14px] border border-dashed border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-8 text-center">
+        <h3 class="m-0 mb-2 text-lg font-bold text-slate-900 dark:text-slate-50">No revenue data to analyze yet</h3>
+        <p class="m-0 text-sm text-slate-600 dark:text-slate-400">Add a revenue source and record an inflow first to see the monthly matrix.</p>
+      </div>
+    {% else %}
+      <div class="max-w-full rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] overflow-x-auto shadow-sm">
+        <table class="w-full border-collapse text-sm">
+          <thead>
+            <tr>
+              <th class="sticky left-0 z-[3] max-w-[140px] sm:max-w-[220px] truncate bg-slate-50 dark:bg-[#1a2433] px-3 sm:px-3.5 py-3 border-b border-r border-slate-200 dark:border-white/[0.06] text-left text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">Source</th>
+              {% for m in analysis.months %}
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums" title="{{ m.full }}">{{ m.short }}</th>
+              {% endfor %}
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">{{ analysis.selected_year }} Total</th>
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-b border-slate-200 dark:border-white/[0.06] text-right text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">All-Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in analysis.rows %}
+              <tr class="hover:bg-slate-50 dark:hover:bg-white/[0.02]">
+                <td class="sticky left-0 z-[2] max-w-[140px] sm:max-w-[220px] truncate bg-white dark:bg-[#16202c] px-3 sm:px-3.5 py-2.5 border-b border-r border-slate-100 dark:border-white/[0.06] font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap" title="{{ r.label }}">
+                  {{ r.source_type|revenue_type_icon }} {{ r.label }}
+                </td>
+                {% for cell in r.months %}
+                  <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums whitespace-nowrap">
+                    {% if cell.amount > 0 %}
+                      <span class="text-xs font-medium text-emerald-600 dark:text-emerald-400">+{{ cell.amount|money }}</span>
+                    {% else %}
+                      <span class="text-slate-400 dark:text-slate-500">&mdash;</span>
+                    {% endif %}
+                  </td>
+                {% endfor %}
+                <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums whitespace-nowrap">
+                  <strong class="text-xs font-bold text-emerald-600 dark:text-emerald-400">{{ r.year_total|money }}</strong>
+                </td>
+                <td class="px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.06] text-right tabular-nums font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">{{ r.all_time_total|money }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th class="sticky left-0 z-[3] max-w-[140px] sm:max-w-[220px] truncate bg-slate-50 dark:bg-[#1a2433] px-3 sm:px-3.5 py-3 border-t-2 border-r border-slate-200 dark:border-[#233144] text-left font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">Total</th>
+              {% for mt in analysis.monthly_totals %}
+                <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold whitespace-nowrap">
+                  {% if mt.amount > 0 %}
+                    <span class="text-xs text-emerald-600 dark:text-emerald-400">{{ mt.amount|money }}</span>
+                  {% else %}
+                    <span class="text-slate-400 dark:text-slate-500">&mdash;</span>
+                  {% endif %}
+                </th>
+              {% endfor %}
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{{ analysis.grand_year_total|money }}</th>
+              <th class="bg-slate-50 dark:bg-white/[0.03] px-3.5 py-3 border-t-2 border-slate-200 dark:border-[#233144] text-right tabular-nums font-bold text-slate-900 dark:text-slate-50 whitespace-nowrap">{{ analysis.grand_all_time_total|money }}</th>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    {% endif %}
+  {% endif %}
+</div>
+
+<!-- Add / Edit Revenue Source Modal -->
+<div id="revenue-source-modal" class="modal-overlay hidden fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 bg-slate-900/55 dark:bg-[#05090f]/80 backdrop-blur-sm">
+  <div class="w-full max-w-[480px] max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-y-auto rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] shadow-2xl">
+    <div class="flex items-center justify-between px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-200 dark:border-white/10">
+      <h3 id="rev-src-modal-title" class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Add Revenue Source</h3>
+      <button type="button" class="bg-transparent border-0 text-slate-500 hover:text-slate-900 dark:hover:text-slate-50 text-2xl leading-none cursor-pointer px-1.5 py-0.5 rounded-md" data-modal-close="revenue-source-modal">&times;</button>
+    </div>
+
+    <form method="post" action="{% url 'revenue_source_save' %}" class="m-0 p-5 sm:p-6 flex flex-col gap-4">
+      {% csrf_token %}
+      <input type="hidden" name="id" id="rev-src-id" value="">
+      <input type="hidden" name="next" value="{% url 'revenue' %}">
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-src-name">Source Name *</label>
+        <input id="rev-src-name" name="name" required placeholder="e.g. Monthly Salary, Plumbing Service, Consulting" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-src-type">Category / Type *</label>
+        <select id="rev-src-type" name="source_type" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          {% for st in source_types %}
+            <option value="{{ st.id }}">{{ st.icon }} {{ st.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-src-payer">Employer / Client / Payer (optional)</label>
+        <input id="rev-src-payer" name="payer_name" placeholder="e.g. Acme Ltd, John Smith" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-src-default-acct">Default Receiving Account (optional)</label>
+        <select id="rev-src-default-acct" name="default_account" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+          <option value="">-- Choose when receiving --</option>
+          {% for a in liquid_accounts %}
+            <option value="{{ a.id }}">{{ a.name }} ({{ a.balance|money }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="rev-src-desc">Notes (optional)</label>
+        <textarea id="rev-src-desc" name="description" rows="2" placeholder="Contract details, pay schedule, or service notes..." class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"></textarea>
+      </div>
+
+      <div class="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+        <button type="button" class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]" data-modal-close="revenue-source-modal">Cancel</button>
+        <button type="submit" id="rev-src-submit-btn" class="rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2 text-sm font-semibold text-white cursor-pointer transition-colors">Save Source</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var sourcesMeta = {{ sources_json|safe }};
+  var srcSelect = document.getElementById('rev-receive-source');
+  var acctSelect = document.getElementById('rev-receive-account');
+  var inlineFields = document.getElementById('rev-inline-source-fields');
+  var newNameInput = document.getElementById('rev-new-source-name');
+
+  function syncReceiveSourceState(applyDefaultAccount) {
+    if (!srcSelect || !inlineFields) return;
+    var val = srcSelect.value;
+    var isNew = !val;
+    inlineFields.classList.toggle('hidden', !isNew);
+    if (newNameInput) newNameInput.required = isNew;
+    if (applyDefaultAccount && val && sourcesMeta[val] && sourcesMeta[val].default_account_id && acctSelect) {
+      var defId = String(sourcesMeta[val].default_account_id);
+      var hasOpt = Array.prototype.some.call(acctSelect.options, function (o) { return o.value === defId; });
+      if (hasOpt) acctSelect.value = defId;
+    }
+  }
+
+  if (srcSelect) {
+    srcSelect.addEventListener('change', function () {
+      syncReceiveSourceState(true);
+    });
+    syncReceiveSourceState(false);
+  }
+
+  window.selectSourceToReceive = function (sourceId) {
+    if (srcSelect) {
+      srcSelect.value = String(sourceId);
+      syncReceiveSourceState(true);
+      var amtEl = document.getElementById('rev-receive-amount');
+      if (amtEl) amtEl.focus();
+      var form = document.getElementById('receive-revenue-form');
+      if (form && form.scrollIntoView) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  window.openRevenueSourceModal = function (editId) {
+    var src = editId ? sourcesMeta[editId] : null;
+    document.getElementById('rev-src-modal-title').textContent = src ? 'Edit Revenue Source' : 'Add Revenue Source';
+    document.getElementById('rev-src-submit-btn').textContent = src ? 'Save Changes' : 'Create Source';
+    document.getElementById('rev-src-id').value = src ? src.id : '';
+    document.getElementById('rev-src-name').value = src ? src.name : '';
+    document.getElementById('rev-src-type').value = src ? src.source_type : 'salary';
+    document.getElementById('rev-src-payer').value = src ? src.payer_name : '';
+    document.getElementById('rev-src-default-acct').value = src ? (src.default_account_id || '') : '';
+    document.getElementById('rev-src-desc').value = src ? src.description : '';
+    window.openModal('revenue-source-modal');
+  };
+})();
+</script>
+{% endblock %}

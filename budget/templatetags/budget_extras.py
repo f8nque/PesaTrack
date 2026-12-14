@@ -16,6 +16,17 @@ ACCOUNT_KINDS_META = {
     'creditors': {'name': 'Creditors', 'icon': '💸'},
 }
 
+REVENUE_SOURCE_TYPES_META = {
+    'salary': {'name': 'Salary / Employment', 'icon': '💼'},
+    'service': {'name': 'Service Rendered', 'icon': '🛠️'},
+    'business': {'name': 'Business / Sales', 'icon': '🏪'},
+    'freelance': {'name': 'Freelance / Gig', 'icon': '💻'},
+    'rental': {'name': 'Rental Income', 'icon': '🏠'},
+    'investment': {'name': 'Dividends / Interest', 'icon': '📈'},
+    'gift': {'name': 'Gift / Allowance', 'icon': '🎁'},
+    'other': {'name': 'Other Revenue', 'icon': '💰'},
+}
+
 
 @register.filter
 def money(value):
@@ -48,6 +59,18 @@ def kind_icon(kind):
 def kind_name(kind):
     """Return human-readable label for an account kind."""
     return ACCOUNT_KINDS_META.get(kind, {}).get('name', str(kind))
+
+
+@register.filter
+def revenue_type_icon(source_type):
+    """Return emoji icon for a revenue source type."""
+    return REVENUE_SOURCE_TYPES_META.get(source_type, {}).get('icon', '💰')
+
+
+@register.filter
+def revenue_type_name(source_type):
+    """Return human-readable label for a revenue source type."""
+    return REVENUE_SOURCE_TYPES_META.get(source_type, {}).get('name', str(source_type))
 
 
 @register.filter

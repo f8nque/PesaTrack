@@ -66,6 +66,15 @@ urlpatterns = [
     path('creditors/<int:pk>/receive/', views.creditors_receive, name='creditors_receive'),
     path('creditors/<int:pk>/delete/', views.creditors_delete, name='creditors_delete'),
 
+    # Revenue & Inflow (Salary, Services Rendered, Business, etc.)
+    path('revenue/', views.revenue_view, name='revenue'),
+    path('revenue/inflows/', views.revenue_inflows, name='revenue_inflows'),
+    path('revenue/analysis/', views.revenue_analysis, name='revenue_analysis'),
+    path('revenue/sources/save/', views.revenue_source_save, name='revenue_source_save'),
+    path('revenue/sources/<int:pk>/toggle/', views.revenue_source_toggle, name='revenue_source_toggle'),
+    path('revenue/sources/<int:pk>/delete/', views.revenue_source_delete, name='revenue_source_delete'),
+    path('revenue/receive/', views.revenue_receive, name='revenue_receive'),
+
     # Reports (Weekly Executive Summary)
     path('reports/weekly/', views.weekly_report_view, name='weekly_report'),
     path('reports/weekly/send-whatsapp/', views.weekly_report_send_whatsapp, name='weekly_report_send_whatsapp'),

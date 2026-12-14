@@ -9,12 +9,12 @@ from django.utils import timezone
 from .excel import build_xlsx, parse_xlsx
 from .models import (
     Account, BudgetGroupCategory, BudgetCategory, SpentCategory,
-    Creditor, Debt, Transaction, Budget, BudgetItem
+    Creditor, Debt, RevenueSource, Transaction, Budget, BudgetItem
 )
 from .services import (
     CATEGORY_TEMPLATE_HEADERS, compute_account_insights, compute_creditor_analysis,
-    compute_debt_analysis, compute_summary, reconcile_account_balance,
-    resolve_default_account
+    compute_debt_analysis, compute_revenue_analysis, compute_summary,
+    reconcile_account_balance, resolve_default_account, resolve_or_create_revenue_source
 )
 
 
@@ -2530,3 +2530,239 @@ class CreditorSectionTests(TestCase):
         self.assertContains(res_other, 'Savings 80%')
         self.assertEqual(res_other.context['burn_rate_pct'], 125.0)
         self.assertContains(res_other, '125% Burn Rate')
+
+
+class RevenueAndInflowTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='revuser', password='password123')
+        self.other_user = User.objects.create_user(username='otherrev', password='password123')
+        self.client.force_login(self.user)
+        self.today = timezone.localdate()
+        self.bank = Account.objects.create(
+            user=self.user, name='KCB Bank', kind='bank', opening_balance=Decimal('1000.00'), is_default=True
+        )
+        self.mpesa = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('500.00')
+        )
+        self.creditor_acct = Account.objects.create(
+            user=self.user, name='John Receivable', kind='creditors'
+        )
+        self.archived_acct = Account.objects.create(
+            user=self.user, name='Old Bank', kind='bank', is_archived=True
+        )
+
+    def test_create_revenue_source_and_receive_salary_as_inflow(self):
+        # 1. Create a Salary revenue source
+        res_src = self.client.post('/revenue/sources/save/', {
+            'name': 'Monthly Salary',
+            'source_type': 'salary',
+            'payer_name': 'Acme Corp',
+            'default_account': self.bank.id,
+            'description': 'Primary employment salary',
+        })
+        self.assertEqual(res_src.status_code, 302)
+        salary = RevenueSource.objects.get(user=self.user, name='Monthly Salary')
+        self.assertEqual(salary.source_type, 'salary')
+        self.assertEqual(salary.payer_name, 'Acme Corp')
+        self.assertEqual(salary.default_account, self.bank)
+
+        # 2. Receive money from Salary into KCB Bank
+        res_recv = self.client.post('/revenue/receive/', {
+            'revenue_source': salary.id,
+            'account': self.bank.id,
+            'amount': '50000.00',
+            'transaction_date': self.today.isoformat(),
+            'description': 'December Salary',
+        })
+        self.assertEqual(res_recv.status_code, 302)
+
+        tx = Transaction.objects.get(user=self.user, revenue_source=salary)
+        self.assertEqual(tx.kind, 'income')
+        self.assertEqual(tx.account, self.bank)
+        self.assertEqual(tx.amount, Decimal('50000.00'))
+        self.assertEqual(tx.description, 'December Salary')
+
+        # Account balance increased
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.balance, Decimal('51000.00'))
+        self.assertEqual(salary.total_received, Decimal('50000.00'))
+        self.assertEqual(salary.received_count, 1)
+
+        # Recorded as inflow in Account Insights
+        insights = compute_account_insights(
+            self.bank, month_str=self.today.strftime('%Y-%m'), timeframe='month'
+        )
+        self.assertEqual(insights['inflow']['income'], 50000.0)
+        self.assertEqual(insights['inflow']['total'], 50000.0)
+        self.assertEqual(len(insights['top_revenue_sources']), 1)
+        self.assertEqual(insights['top_revenue_sources'][0]['name'], 'Monthly Salary')
+        self.assertEqual(insights['top_revenue_sources'][0]['total_received'], 50000.0)
+        self.assertEqual(insights['top_revenue_sources'][0]['percentage'], 100.0)
+
+        # Included in Dashboard summary & NOT in Today's Spends
+        summary = compute_summary(self.user, self.today.strftime('%Y-%m'))
+        self.assertEqual(summary['income'], 50000.0)
+        self.assertEqual(summary['left'], 50000.0)
+        res_today = self.client.get('/')
+        self.assertNotContains(res_today, 'December Salary')
+
+    def test_inline_service_source_receive_with_fee_and_accounts_redirect(self):
+        # Receive payment for a service rendered directly via inline new source (e.g. from Accounts modal)
+        res = self.client.post('/revenue/receive/', {
+            'new_source_name': 'Plumbing Repair Service',
+            'source_type': 'service',
+            'payer_name': 'Jane Wanjiku',
+            'account': self.mpesa.id,
+            'amount': '4000.00',
+            'fee': '50.00',
+            'transaction_date': self.today.isoformat(),
+            'next': '/accounts/',
+        })
+        self.assertRedirects(res, '/accounts/')
+
+        src = RevenueSource.objects.get(user=self.user, name='Plumbing Repair Service')
+        self.assertEqual(src.source_type, 'service')
+        self.assertEqual(src.payer_name, 'Jane Wanjiku')
+        self.assertEqual(src.default_account, self.mpesa)
+
+        tx = Transaction.objects.get(user=self.user, revenue_source=src)
+        self.assertEqual(tx.kind, 'income')
+        self.assertEqual(tx.fee, Decimal('50.00'))
+
+        # Account balance reflects net inflow (500 + 4000 - 50 = 4450)
+        self.mpesa.refresh_from_db()
+        self.assertEqual(self.mpesa.balance, Decimal('4450.00'))
+
+        # Insights show gross income inflow & fee outflow -> net_flow = 3950
+        insights = compute_account_insights(
+            self.mpesa, month_str=self.today.strftime('%Y-%m'), timeframe='month'
+        )
+        self.assertEqual(insights['inflow']['income'], 4000.0)
+        self.assertEqual(insights['outflow']['fees'], 50.0)
+        self.assertEqual(insights['net_flow'], 3950.0)
+
+        # Case-insensitive reuse via resolve_or_create_revenue_source
+        reused, created = resolve_or_create_revenue_source(
+            self.user, source_name='plumbing repair service'
+        )
+        self.assertFalse(created)
+        self.assertEqual(reused.id, src.id)
+
+    def test_receive_validation_rejects_party_archived_and_invalid_fee(self):
+        src = RevenueSource.objects.create(user=self.user, name='Consulting', source_type='service')
+
+        # Reject creditor/debtor non-liquid account
+        self.client.post('/revenue/receive/', {
+            'revenue_source': src.id,
+            'account': self.creditor_acct.id,
+            'amount': '1000.00',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user, kind='income').count(), 0)
+
+        # Reject archived account
+        self.client.post('/revenue/receive/', {
+            'revenue_source': src.id,
+            'account': self.archived_acct.id,
+            'amount': '1000.00',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user, kind='income').count(), 0)
+
+        # Reject fee >= amount
+        self.client.post('/revenue/receive/', {
+            'revenue_source': src.id,
+            'account': self.bank.id,
+            'amount': '500.00',
+            'fee': '500.00',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user, kind='income').count(), 0)
+
+        # Reject missing source
+        self.client.post('/revenue/receive/', {
+            'account': self.bank.id,
+            'amount': '500.00',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user, kind='income').count(), 0)
+
+    def test_revenue_pages_analysis_and_transactions_integration(self):
+        salary = RevenueSource.objects.create(user=self.user, name='Salary', source_type='salary')
+        service = RevenueSource.objects.create(user=self.user, name='Design Work', source_type='service')
+
+        # Add income via /transactions/add/ linked to a revenue source
+        self.client.post('/transactions/add/', {
+            'kind': 'income',
+            'account': self.bank.id,
+            'revenue_source': salary.id,
+            'amount': '30000.00',
+            'transaction_date': date(self.today.year, 1, 15).isoformat(),
+            'description': 'Jan Pay',
+        })
+        # Add income via /revenue/receive/
+        self.client.post('/revenue/receive/', {
+            'revenue_source': service.id,
+            'account': self.mpesa.id,
+            'amount': '7500.00',
+            'transaction_date': date(self.today.year, 2, 10).isoformat(),
+            'description': 'UI Redesign',
+        })
+        # Add unspecified income via /transactions/add/
+        self.client.post('/transactions/add/', {
+            'kind': 'income',
+            'account': self.bank.id,
+            'amount': '1500.00',
+            'transaction_date': date(self.today.year, 2, 20).isoformat(),
+            'description': 'Cashback',
+        })
+
+        # Edit Jan Pay to switch source to Design Work
+        jan_tx = Transaction.objects.get(user=self.user, description='Jan Pay')
+        self.client.post(f'/transactions/{jan_tx.id}/edit/', {
+            'kind': 'income',
+            'account': self.bank.id,
+            'revenue_source': service.id,
+            'amount': '30000.00',
+            'transaction_date': date(self.today.year, 1, 15).isoformat(),
+            'description': 'Jan Service Retainer',
+            'is_active': 'on',
+        })
+        jan_tx.refresh_from_db()
+        self.assertEqual(jan_tx.revenue_source, service)
+
+        # Check monthly analysis matrix
+        analysis = compute_revenue_analysis(self.user, year=self.today.year)
+        self.assertEqual(analysis['grand_year_total'], 39000.0)
+        self.assertEqual(analysis['monthly_totals'][0]['amount'], 30000.0)
+        self.assertEqual(analysis['monthly_totals'][1]['amount'], 9000.0)
+
+        # Render all three Revenue tabs + Accounts Receive modal + Insights modal
+        for url in (
+            '/revenue/',
+            '/revenue/inflows/',
+            f'/revenue/inflows/?source={service.id}',
+            '/revenue/analysis/',
+            f'/accounts/?insights={self.mpesa.id}',
+        ):
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, 200)
+
+        res_inflows = self.client.get(f'/revenue/inflows/?source={service.id}')
+        self.assertContains(res_inflows, 'UI Redesign')
+        self.assertContains(res_inflows, 'Jan Service Retainer')
+        self.assertNotContains(res_inflows, 'Cashback')
+
+        # Toggle & delete source
+        self.client.post(f'/revenue/sources/{salary.id}/toggle/')
+        salary.refresh_from_db()
+        self.assertFalse(salary.is_active)
+
+        # Cross-user isolation: other user cannot edit/toggle/delete or receive into user's source
+        self.client.force_login(self.other_user)
+        other_acct = Account.objects.create(user=self.other_user, name='Other Bank', kind='bank')
+        res_404 = self.client.post(f'/revenue/sources/{service.id}/delete/')
+        self.assertEqual(res_404.status_code, 404)
+        res_404_recv = self.client.post('/revenue/receive/', {
+            'revenue_source': service.id,
+            'account': other_acct.id,
+            'amount': '100.00',
+        })
+        self.assertEqual(res_404_recv.status_code, 404)
+        self.assertTrue(RevenueSource.objects.filter(pk=service.id).exists())

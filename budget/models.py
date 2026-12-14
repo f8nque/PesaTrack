@@ -235,6 +235,49 @@ class Creditor(models.Model):
         return self.name
 
 
+class RevenueSource(models.Model):
+    """Source of revenue / income (e.g. Salary, Service Rendered, Freelance) recorded as inflow."""
+    SOURCE_TYPES = [
+        ('salary', 'Salary / Employment'),
+        ('service', 'Service Rendered'),
+        ('business', 'Business / Sales'),
+        ('freelance', 'Freelance / Gig'),
+        ('rental', 'Rental Income'),
+        ('investment', 'Dividends / Interest'),
+        ('gift', 'Gift / Allowance'),
+        ('other', 'Other Revenue'),
+    ]
+    user = models.ForeignKey(U, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100)
+    source_type = models.CharField(max_length=25, choices=SOURCE_TYPES, default='salary')
+    payer_name = models.CharField(
+        max_length=120, blank=True, default='',
+        help_text="Optional employer, client, or person paying you"
+    )
+    default_account = models.ForeignKey(
+        Account, null=True, blank=True, related_name='default_revenue_sources',
+        on_delete=models.SET_NULL, help_text="Optional default liquid account to receive money into"
+    )
+    description = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ('-is_active', 'name', 'id')
+
+    @property
+    def total_received(self):
+        return total(self.transactions.filter(is_active=True, kind='income'))
+
+    @property
+    def received_count(self):
+        return self.transactions.filter(is_active=True, kind='income').count()
+
+    def __str__(self):
+        return f"{self.name} ({self.get_source_type_display()})"
+
+
 class Budget(models.Model):
     """Budget with Name, Description, Start Date, End Date, and Allocated Budget Amount"""
     user = models.ForeignKey(U, on_delete=models.CASCADE)
@@ -310,6 +353,10 @@ class Transaction(models.Model):
     )
     debt = models.ForeignKey(Debt, null=True, blank=True, related_name='repayments', on_delete=models.SET_NULL)
     creditor = models.ForeignKey(Creditor, null=True, blank=True, related_name='payments', on_delete=models.SET_NULL)
+    revenue_source = models.ForeignKey(
+        RevenueSource, null=True, blank=True, related_name='transactions',
+        on_delete=models.SET_NULL, help_text="Revenue source for income/inflow transactions"
+    )
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     transaction_date = models.DateField(default=timezone.localdate)
     description = models.CharField(max_length=200, blank=True)

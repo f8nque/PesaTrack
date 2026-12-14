@@ -24,6 +24,13 @@
       </button>
       <button
         type="button"
+        onclick="openReceiveModal()"
+        class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer transition-colors"
+      >
+        <span>&#128181; Receive Money</span>
+      </button>
+      <button
+        type="button"
         onclick="openTransferModal()"
         class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:text-slate-900 dark:hover:text-slate-50 transition-colors"
       >
@@ -115,6 +122,15 @@
                 href="{% url 'accounts' %}?insights={{ account.id }}&timeframe=month{% if show_archived %}&show_archived=1{% endif %}"
                 class="inline-flex items-center justify-center gap-1 whitespace-nowrap leading-none rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 no-underline hover:bg-slate-100 dark:hover:bg-[#1c2736] hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
               >&#128202; Insights</a>
+              {% if account.kind != 'debtors' and account.kind != 'creditors' %}
+                <button
+                  type="button"
+                  onclick="openReceiveModal({{ account.id }})"
+                  class="inline-flex items-center justify-center gap-1 whitespace-nowrap leading-none rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer hover:bg-emerald-500/20 transition-colors"
+                >
+                  &#128181; Receive
+                </button>
+              {% endif %}
               <button
                 type="button"
                 onclick="openReconcileModal({{ account.id }})"
@@ -580,7 +596,94 @@
     </div>
   </div>
 
-  <!-- 4. ACCOUNT INSIGHTS MODAL (Server-Rendered when ?insights=<id>) -->
+  <!-- 4. RECEIVE MONEY / INFLOW MODAL -->
+  <div id="receive-modal" class="modal-overlay hidden fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 bg-slate-900/55 dark:bg-[#05090f]/80 backdrop-blur-sm">
+    <div class="w-full max-w-[500px] max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-y-auto rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] shadow-2xl">
+      <div class="flex items-center justify-between px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-200 dark:border-white/10">
+        <h3 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">&#128181; Receive Money (Revenue Inflow)</h3>
+        <button type="button" class="bg-transparent border-0 text-slate-500 hover:text-slate-900 dark:hover:text-slate-50 text-2xl leading-none cursor-pointer px-1.5 py-0.5 rounded-md" data-modal-close="receive-modal">&times;</button>
+      </div>
+
+      <form method="post" action="{% url 'revenue_receive' %}" class="m-0 p-5 sm:p-6 flex flex-col gap-4">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{% url 'accounts' %}">
+        <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+          Receive revenue (e.g. Salary or a Service you rendered) into an account. This records the source and credits your account as inflow.
+        </p>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-source">Revenue Source *</label>
+          <select id="acct-recv-source" name="revenue_source" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="">-- Create new revenue source below --</option>
+            {% for s in revenue_sources %}
+              <option value="{{ s.id }}">{{ s.source_type|revenue_type_icon }} {{ s.name }}{% if s.payer_name %} ({{ s.payer_name }}){% endif %}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div id="acct-recv-new-src-wrap" class="flex flex-col gap-3 rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3">
+          <div class="flex flex-col gap-1">
+            <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="acct-recv-new-name">New Source Name *</label>
+            <input id="acct-recv-new-name" name="new_source_name" placeholder="e.g. Salary, Plumbing Service, Web Design" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="acct-recv-new-type">Source Type</label>
+              <select id="acct-recv-new-type" name="source_type" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+                {% for code, label in revenue_source_types %}
+                  <option value="{{ code }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-xs font-medium text-slate-600 dark:text-slate-400" for="acct-recv-new-payer">Payer / Client (optional)</label>
+              <input id="acct-recv-new-payer" name="payer_name" placeholder="e.g. Acme Ltd, John" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-account">Receive Into Account *</label>
+            <select id="acct-recv-account" name="account" required class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              {% for a in non_party_active_accounts %}
+                <option value="{{ a.id }}" {% if a.is_default %}selected{% endif %}>{{ a.name }} ({{ a.balance|money }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-amount">Amount Received ({{ currency }}) *</label>
+            <input id="acct-recv-amount" name="amount" type="number" step="0.01" min="0.01" required placeholder="0.00" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-date">Date *</label>
+            <input id="acct-recv-date" name="transaction_date" type="date" value="{{ today_iso }}" required class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-fee">Receiving Fee (optional)</label>
+            <input id="acct-recv-fee" name="fee" type="number" step="0.01" min="0" placeholder="0.00" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="acct-recv-desc">Description / Reference</label>
+          <input id="acct-recv-desc" name="description" placeholder="e.g. Monthly Salary, Service fee for client" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
+        </div>
+
+        <div id="acct-recv-preview" class="hidden rounded-[10px] border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400"></div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+          <button type="button" class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1c2736]" data-modal-close="receive-modal">Cancel</button>
+          <button type="submit" class="rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-5 py-2 text-sm font-semibold text-white cursor-pointer transition-colors">Record Inflow</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 5. ACCOUNT INSIGHTS MODAL (Server-Rendered when ?insights=<id>) -->
   {% if insights_account and insights_data %}
     <div id="insights-modal" class="modal-overlay fixed inset-0 z-[2000] flex items-center justify-center p-2 sm:p-4 bg-slate-900/55 dark:bg-[#05090f]/80 backdrop-blur-sm">
       <div class="w-full max-w-[680px] max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] overflow-y-auto rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] shadow-2xl">
@@ -652,6 +755,27 @@
             </div>
           </div>
 
+          {% if insights_data.top_revenue_sources %}
+            <div>
+              <h4 class="m-0 mb-2.5 text-sm font-bold text-slate-900 dark:text-slate-50">&#128181; Revenue Sources (Inflow) for this Wallet</h4>
+              <div class="flex flex-col gap-2.5">
+                {% for src in insights_data.top_revenue_sources %}
+                  <div class="flex flex-col gap-1">
+                    <div class="flex items-center justify-between text-sm">
+                      <span class="text-slate-900 dark:text-slate-100">
+                        {{ src.source_type|revenue_type_icon }} <strong>{{ src.name }}</strong>
+                      </span>
+                      <span class="text-emerald-600 dark:text-emerald-400 font-semibold">+{{ src.total_received|money }} <span class="text-xs text-slate-400 dark:text-slate-500">({{ src.percentage }}%)</span></span>
+                    </div>
+                    <div class="h-1.5 rounded bg-slate-100 dark:bg-[#0f1622] overflow-hidden">
+                      <div class="h-full rounded bg-emerald-600 dark:bg-emerald-400" style="width: {{ src.percentage }}%;"></div>
+                    </div>
+                  </div>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+
           <div>
             <h4 class="m-0 mb-2.5 text-sm font-bold text-slate-900 dark:text-slate-50">&#127991;&#65039; Biggest Expense Categories for this Wallet</h4>
             {% if not insights_data.top_categories %}
@@ -700,6 +824,8 @@
                           {% else %}
                             (From {{ t.account.name|default:"Account" }})
                           {% endif %}
+                        {% elif t.kind == 'income' and t.revenue_source %}
+                          ({{ t.revenue_source.name }})
                         {% endif %}
                         {% if t.fee and t.fee > 0 %} &bull; Fee: {{ t.fee|money }}{% endif %}
                       </small>
@@ -905,6 +1031,70 @@
     if (recBcatSelect) recBcatSelect.value = '';
     updateReconcilePreview();
     window.openModal('reconcile-modal');
+  };
+
+  // 4. Receive Money (Inflow) Modal
+  var revSourcesMeta = {{ revenue_sources_json|safe }};
+  var recvSrc = document.getElementById('acct-recv-source');
+  var recvNewWrap = document.getElementById('acct-recv-new-src-wrap');
+  var recvNewName = document.getElementById('acct-recv-new-name');
+  var recvAcct = document.getElementById('acct-recv-account');
+  var recvAmt = document.getElementById('acct-recv-amount');
+  var recvFee = document.getElementById('acct-recv-fee');
+  var recvPreview = document.getElementById('acct-recv-preview');
+  var recvPinnedAccount = false;
+
+  function updateReceiveState(applyDefaultAcct) {
+    if (!recvSrc) return;
+    var isNew = !recvSrc.value;
+    if (recvNewWrap) recvNewWrap.classList.toggle('hidden', !isNew);
+    if (recvNewName) recvNewName.required = isNew;
+
+    if (applyDefaultAcct && !recvPinnedAccount && recvSrc.value && revSourcesMeta[recvSrc.value] && revSourcesMeta[recvSrc.value].default_account_id && recvAcct) {
+      var defId = String(revSourcesMeta[recvSrc.value].default_account_id);
+      var hasOpt = Array.prototype.some.call(recvAcct.options, function (o) { return o.value === defId; });
+      if (hasOpt) recvAcct.value = defId;
+    }
+
+    var amt = Number(recvAmt ? recvAmt.value || 0 : 0);
+    var fee = Number(recvFee ? recvFee.value || 0 : 0);
+    var acct = recvAcct ? accountsMeta[recvAcct.value] : null;
+    if (recvPreview) {
+      if (acct && amt > 0) {
+        var net = amt - fee;
+        recvPreview.innerHTML = 'Credited to <strong>' + acct.name + '</strong> as Inflow: <strong>+' + window.formatMoney(net) + '</strong>' + (fee > 0 ? ' (Gross ' + window.formatMoney(amt) + ' - Fee ' + window.formatMoney(fee) + ')' : '');
+        recvPreview.classList.remove('hidden');
+      } else {
+        recvPreview.classList.add('hidden');
+      }
+    }
+  }
+
+  if (recvSrc) {
+    recvSrc.addEventListener('change', function () { updateReceiveState(true); });
+  }
+  [recvAcct, recvAmt, recvFee].forEach(function (el) {
+    if (el) {
+      el.addEventListener('change', function () { updateReceiveState(false); });
+      el.addEventListener('input', function () { updateReceiveState(false); });
+    }
+  });
+
+  window.openReceiveModal = function (acctId) {
+    if (!recvSrc) return;
+    recvPinnedAccount = Boolean(acctId);
+    if (recvAmt) recvAmt.value = '';
+    if (recvFee) recvFee.value = '';
+    if (recvNewName) recvNewName.value = '';
+    var descEl = document.getElementById('acct-recv-desc');
+    if (descEl) descEl.value = '';
+    var dateEl = document.getElementById('acct-recv-date');
+    if (dateEl) dateEl.value = todayIso;
+    if (acctId && recvAcct) {
+      recvAcct.value = String(acctId);
+    }
+    updateReceiveState(false);
+    window.openModal('receive-modal');
   };
 })();
 </script>

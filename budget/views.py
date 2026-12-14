@@ -18,7 +18,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -29,9 +29,9 @@ from django.views.decorators.http import require_POST
 from .excel import build_xlsx
 from .models import (
     Account, Budget, BudgetCategory, BudgetGroupCategory, BudgetItem,
-    Creditor, Debt, EmailConfig, ReportDeliveryLog, SpentCategory, TelegramConfig,
-    Transaction, WeeklyReportSnapshot, WhatsAppConfig, WhatsAppDeliveryLog,
-    total,
+    Creditor, Debt, EmailConfig, ReportDeliveryLog, RevenueSource, SpentCategory,
+    TelegramConfig, Transaction, WeeklyReportSnapshot, WhatsAppConfig,
+    WhatsAppDeliveryLog, total,
 )
 from .notifications import (
     build_report_links, build_report_url, build_telegram_share_url,
@@ -45,11 +45,12 @@ from .reporting import compute_weekly_executive_summary, parse_week_spec
 from .services import (
     build_categories_template_sheets, compute_account_insights,
     compute_budget_category_actual, compute_creditor_analysis, compute_debt_analysis,
-    compute_summary, import_categories_from_xlsx, parse_month, reconcile_account_balance,
-    resolve_default_account, resolve_or_register_creditor_account,
+    compute_revenue_analysis, compute_summary, import_categories_from_xlsx,
+    parse_month, reconcile_account_balance, resolve_default_account,
+    resolve_or_create_revenue_source, resolve_or_register_creditor_account,
     resolve_or_register_debtor_account,
 )
-from .templatetags.budget_extras import ACCOUNT_KINDS_META
+from .templatetags.budget_extras import ACCOUNT_KINDS_META, REVENUE_SOURCE_TYPES_META
 from .whatsapp import (
     build_wa_me_url, format_weekly_whatsapp_message,
     normalize_e164, send_whatsapp_message,
@@ -58,6 +59,7 @@ from .whatsapp import (
 NAV_TABS = [
     {'id': 'today', 'url_name': 'today', 'label': "Today's Spends"},
     {'id': 'transactions', 'url_name': 'transactions', 'label': 'Transactions'},
+    {'id': 'revenue', 'url_name': 'revenue', 'label': 'Revenue & Inflow'},
     {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
     {'id': 'dashboard', 'url_name': 'dashboard', 'label': 'Dashboard'},
     {'id': 'reports', 'url_name': 'weekly_report', 'label': 'Weekly Summary'},
@@ -707,6 +709,7 @@ def transactions_view(request):
             'debt',
             'creditor',
             'creditor_disbursement_of',
+            'revenue_source',
         )
         .order_by('-transaction_date', '-id')
     )
@@ -723,6 +726,10 @@ def transactions_view(request):
         BudgetCategory.objects.filter(user=request.user, is_active=True)
         .select_related('grouping')
         .order_by('grouping__priority', 'name')
+    )
+    revenue_sources = list(
+        RevenueSource.objects.filter(user=request.user, is_active=True)
+        .order_by('name')
     )
 
     accounts_meta = {}
@@ -767,6 +774,7 @@ def transactions_view(request):
         'default_account': default_account,
         'spent_categories': spent_cats,
         'budget_categories': budget_categories,
+        'revenue_sources': revenue_sources,
         'accounts_json': json.dumps(accounts_meta),
     }
     return render(request, 'budget/transactions.html', ctx)
@@ -820,7 +828,13 @@ def transactions_add(request):
     if kind == 'income':
         fee = Decimal('0')
         fee_budget_category = None
+        rev_src_id = (request.POST.get('revenue_source') or '').strip()
+        revenue_source = (
+            get_object_or_404(RevenueSource, pk=int(rev_src_id), user=request.user)
+            if rev_src_id.isdigit() else None
+        )
     elif kind in ('expense', 'transfer'):
+        revenue_source = None
         bal_err = _validate_account_balance(account, amount + fee)
         if bal_err:
             messages.error(request, bal_err)
@@ -831,6 +845,7 @@ def transactions_add(request):
             if fee > 0 and fee_bcat_id.isdigit() else None
         )
     else:
+        revenue_source = None
         fee_budget_category = None
 
     Transaction.objects.create(
@@ -840,6 +855,7 @@ def transactions_add(request):
         to_account=to_account,
         spent_category=spent_category,
         fee_budget_category=fee_budget_category,
+        revenue_source=revenue_source,
         amount=amount,
         fee=fee,
         transaction_date=tx_date,
@@ -885,6 +901,7 @@ def transactions_edit(request, pk):
     to_account = None
     spent_category = None
     fee_budget_category = None
+    revenue_source = None
 
     if kind == 'transfer':
         if linked_disbursement:
@@ -904,6 +921,10 @@ def transactions_edit(request, pk):
                     return _safe_redirect(request, 'transactions')
     elif kind == 'income' or kind == 'adjustment':
         fee = Decimal('0')
+        if kind == 'income':
+            rev_src_id = (request.POST.get('revenue_source') or '').strip()
+            if rev_src_id.isdigit():
+                revenue_source = get_object_or_404(RevenueSource, pk=int(rev_src_id), user=request.user)
     elif kind == 'expense':
         cat_id = (request.POST.get('category') or '').strip()
         if cat_id and not tx.debt_id:
@@ -949,6 +970,7 @@ def transactions_edit(request, pk):
     tx.to_account = to_account
     tx.spent_category = spent_category
     tx.fee_budget_category = fee_budget_category
+    tx.revenue_source = revenue_source
     tx.amount = amount
     tx.fee = fee
     tx.transaction_date = tx_date
@@ -1131,11 +1153,27 @@ def accounts_view(request):
         .select_related('grouping')
         .order_by('grouping__priority', 'name')
     )
+    revenue_sources = list(
+        RevenueSource.objects.filter(user=request.user, is_active=True)
+        .select_related('default_account')
+        .order_by('name')
+    )
+    revenue_sources_meta = {
+        s.id: {
+            'id': s.id,
+            'name': s.name,
+            'source_type': s.source_type,
+            'payer_name': s.payer_name,
+            'default_account_id': s.default_account_id or '',
+        }
+        for s in revenue_sources
+    }
 
     ctx = {
         **_base_context('accounts'),
         'today_iso': today.isoformat(),
         'active_accounts': active_accounts,
+        'non_party_active_accounts': non_debtor_active,
         'funded_accounts': funded_accounts,
         'archived_accounts': archived_accounts,
         'top_level_active': top_level_active,
@@ -1148,6 +1186,9 @@ def accounts_view(request):
         'low_balance_count': low_balance_count,
         'account_kinds': account_kinds,
         'budget_categories': budget_categories,
+        'revenue_sources': revenue_sources,
+        'revenue_source_types': RevenueSource.SOURCE_TYPES,
+        'revenue_sources_json': json.dumps(revenue_sources_meta),
         'accounts_json': json.dumps(accounts_meta),
         'insights_account': insights_account,
         'insights_data': insights_data,
@@ -2349,6 +2390,301 @@ def creditors_delete(request, pk):
     creditor.delete()
     messages.success(request, f'Creditor "{name}" deleted.')
     return redirect('creditors')
+
+
+# ---------------------------------------------------------------------------
+# Revenue & Inflows (Salary, Services Rendered, Business, etc.)
+# ---------------------------------------------------------------------------
+
+def _render_revenue(request, default_tab='sources'):
+    today = timezone.localdate()
+    tab = request.GET.get('tab', default_tab)
+    if tab not in ('sources', 'inflows', 'analysis'):
+        tab = default_tab
+
+    sources = list(
+        RevenueSource.objects.filter(user=request.user)
+        .select_related('default_account')
+        .order_by('-is_active', 'name', 'id')
+    )
+    active_income_txs = Transaction.objects.filter(user=request.user, is_active=True, kind='income')
+
+    month_totals_by_source = {
+        row['revenue_source_id']: Decimal(row['t'] or 0)
+        for row in active_income_txs.filter(
+            transaction_date__year=today.year,
+            transaction_date__month=today.month,
+            revenue_source__isnull=False,
+        )
+        .values('revenue_source_id')
+        .annotate(t=Sum('amount'))
+    }
+    # Compute exact counts & sums cleanly per source
+    source_stats = {
+        row['revenue_source_id']: (Decimal(row['t'] or 0), row['cnt'])
+        for row in active_income_txs.filter(revenue_source__isnull=False)
+        .values('revenue_source_id')
+        .annotate(t=Sum('amount'), cnt=Count('id'))
+    }
+
+    top_source = None
+    for src in sources:
+        all_amt, cnt = source_stats.get(src.id, (Decimal('0'), 0))
+        src.received_amount = all_amt
+        src.received_tx_count = cnt
+        src.month_amount = month_totals_by_source.get(src.id, Decimal('0'))
+        if src.is_active and (top_source is None or src.received_amount > top_source.received_amount):
+            if src.received_amount > 0:
+                top_source = src
+
+    active_sources = [s for s in sources if s.is_active]
+    liquid_accounts = list(
+        Account.objects.filter(user=request.user, is_archived=False)
+        .exclude(kind__in=('debtors', 'creditors'))
+        .order_by('-is_default', 'name')
+    )
+    default_account = next((a for a in liquid_accounts if a.is_default), liquid_accounts[0] if liquid_accounts else None)
+
+    month_inflow_total = Decimal(
+        active_income_txs.filter(transaction_date__year=today.year, transaction_date__month=today.month)
+        .aggregate(t=Sum('amount'))['t'] or 0
+    )
+    all_time_inflow_total = Decimal(active_income_txs.aggregate(t=Sum('amount'))['t'] or 0)
+
+    filter_source_raw = (request.GET.get('source') or '').strip()
+    filter_account_raw = (request.GET.get('account') or '').strip()
+    filter_year_raw = (request.GET.get('year') or '').strip()
+    show_voided = request.GET.get('show_voided') == '1'
+
+    filter_source_id = int(filter_source_raw) if filter_source_raw.isdigit() else (
+        'general' if filter_source_raw == 'general' else None
+    )
+    filter_account_id = int(filter_account_raw) if filter_account_raw.isdigit() else None
+    filter_year = int(filter_year_raw) if filter_year_raw.isdigit() else None
+
+    inflows_qs = (
+        Transaction.objects.filter(user=request.user, kind='income')
+        .select_related('account', 'revenue_source')
+        .order_by('-transaction_date', '-id')
+    )
+    if not show_voided:
+        inflows_qs = inflows_qs.filter(is_active=True)
+    if filter_source_id == 'general':
+        inflows_qs = inflows_qs.filter(revenue_source__isnull=True)
+    elif isinstance(filter_source_id, int):
+        inflows_qs = inflows_qs.filter(revenue_source_id=filter_source_id)
+    if filter_account_id:
+        inflows_qs = inflows_qs.filter(account_id=filter_account_id)
+    if filter_year:
+        inflows_qs = inflows_qs.filter(transaction_date__year=filter_year)
+
+    inflows = list(inflows_qs)
+    inflows_total_active = sum((tx.amount for tx in inflows if tx.is_active), Decimal('0'))
+
+    analysis = compute_revenue_analysis(request.user, year=request.GET.get('year'))
+
+    sources_meta = {
+        s.id: {
+            'id': s.id,
+            'name': s.name,
+            'source_type': s.source_type,
+            'payer_name': s.payer_name,
+            'default_account_id': s.default_account_id or '',
+            'description': s.description,
+            'is_active': s.is_active,
+        }
+        for s in sources
+    }
+    source_types = [
+        {'id': code, 'name': label, 'icon': REVENUE_SOURCE_TYPES_META.get(code, {}).get('icon', '💰')}
+        for code, label in RevenueSource.SOURCE_TYPES
+    ]
+
+    ctx = {
+        **_base_context('revenue'),
+        'current_tab': tab,
+        'today_iso': today.isoformat(),
+        'sources': sources,
+        'active_sources': active_sources,
+        'liquid_accounts': liquid_accounts,
+        'default_account': default_account,
+        'month_inflow_total': month_inflow_total,
+        'all_time_inflow_total': all_time_inflow_total,
+        'active_sources_count': len(active_sources),
+        'top_source': top_source,
+        'inflows': inflows,
+        'inflows_total_active': inflows_total_active,
+        'filter_source_id': filter_source_id,
+        'filter_account_id': filter_account_id,
+        'filter_year': filter_year,
+        'show_voided': show_voided,
+        'preselect_source_id': filter_source_id if isinstance(filter_source_id, int) else None,
+        'analysis': analysis,
+        'source_types': source_types,
+        'sources_json': json.dumps(sources_meta),
+    }
+    return render(request, 'budget/revenue.html', ctx)
+
+
+@login_required
+def revenue_view(request):
+    return _render_revenue(request, default_tab='sources')
+
+
+@login_required
+def revenue_inflows(request):
+    return _render_revenue(request, default_tab='inflows')
+
+
+@login_required
+def revenue_analysis(request):
+    return _render_revenue(request, default_tab='analysis')
+
+
+@login_required
+@require_POST
+def revenue_source_save(request):
+    source_id = (request.POST.get('id') or '').strip()
+    name = (request.POST.get('name') or '').strip()
+    source_type = (request.POST.get('source_type') or 'salary').strip()
+    payer_name = (request.POST.get('payer_name') or '').strip()
+    default_acct_id = (request.POST.get('default_account') or '').strip()
+    description = (request.POST.get('description') or '').strip()
+
+    if not name:
+        messages.error(request, 'Revenue source name is required.')
+        return _safe_redirect(request, 'revenue')
+
+    valid_types = {code for code, _ in RevenueSource.SOURCE_TYPES}
+    if source_type not in valid_types:
+        source_type = 'other'
+
+    default_account = None
+    if default_acct_id.isdigit():
+        default_account = get_object_or_404(Account, pk=int(default_acct_id), user=request.user)
+        if default_account.kind in ('debtors', 'creditors'):
+            messages.error(request, 'Default receiving account must be a liquid account.')
+            return _safe_redirect(request, 'revenue')
+
+    if source_id:
+        src = get_object_or_404(RevenueSource, pk=int(source_id), user=request.user)
+        src.name = name[:100]
+        src.source_type = source_type
+        src.payer_name = payer_name[:120]
+        src.default_account = default_account
+        src.description = description
+        src.save()
+        messages.success(request, f'Revenue source "{src.name}" updated.')
+    else:
+        existing = RevenueSource.objects.filter(user=request.user, name__iexact=name).first()
+        if existing:
+            messages.error(request, f'A revenue source named "{existing.name}" already exists.')
+            return _safe_redirect(request, 'revenue')
+        src = RevenueSource.objects.create(
+            user=request.user,
+            name=name[:100],
+            source_type=source_type,
+            payer_name=payer_name[:120],
+            default_account=default_account,
+            description=description,
+            is_active=True,
+        )
+        messages.success(request, f'Revenue source "{src.name}" created.')
+
+    return _safe_redirect(request, 'revenue')
+
+
+@login_required
+@require_POST
+def revenue_source_toggle(request, pk):
+    src = get_object_or_404(RevenueSource, pk=pk, user=request.user)
+    src.is_active = not src.is_active
+    src.save(update_fields=['is_active', 'updated_at'])
+    state = 'activated' if src.is_active else 'archived'
+    messages.success(request, f'Revenue source "{src.name}" {state}.')
+    return _safe_redirect(request, 'revenue')
+
+
+@login_required
+@require_POST
+def revenue_source_delete(request, pk):
+    src = get_object_or_404(RevenueSource, pk=pk, user=request.user)
+    name = src.name
+    src.delete()
+    messages.success(request, f'Revenue source "{name}" deleted.')
+    return _safe_redirect(request, 'revenue')
+
+
+@login_required
+@require_POST
+def revenue_receive(request):
+    source_id_raw = (request.POST.get('revenue_source') or '').strip()
+    new_source_name = (request.POST.get('new_source_name') or '').strip()
+    source_type = (request.POST.get('source_type') or 'other').strip()
+    payer_name = (request.POST.get('payer_name') or '').strip()
+    acct_id_raw = (request.POST.get('account') or '').strip()
+    tx_date = _parse_date(request.POST.get('transaction_date'))
+    description = (request.POST.get('description') or '').strip()
+
+    try:
+        amount = _parse_decimal(request.POST.get('amount'), 'amount received')
+        fee_raw = (request.POST.get('fee') or '').strip()
+        fee = _parse_decimal(fee_raw, 'receiving fee', allow_zero=True) if fee_raw else Decimal('0')
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return _safe_redirect(request, 'revenue')
+
+    if fee >= amount:
+        messages.error(request, 'Receiving fee cannot be greater than or equal to the amount received.')
+        return _safe_redirect(request, 'revenue')
+
+    if acct_id_raw.isdigit():
+        account = get_object_or_404(Account, pk=int(acct_id_raw), user=request.user)
+    else:
+        account = None
+
+    if not account or account.kind in ('debtors', 'creditors') or account.is_archived:
+        messages.error(request, 'Please select a valid active liquid account to receive money into.')
+        return _safe_redirect(request, 'revenue')
+
+    if source_id_raw.isdigit():
+        revenue_source = get_object_or_404(RevenueSource, pk=int(source_id_raw), user=request.user)
+        created_src = False
+    elif new_source_name:
+        revenue_source, created_src = resolve_or_create_revenue_source(
+            request.user,
+            source_name=new_source_name,
+            source_type=source_type,
+            payer_name=payer_name,
+            default_account=account,
+        )
+    else:
+        messages.error(request, 'Please select a revenue source or enter a new source name.')
+        return _safe_redirect(request, 'revenue')
+
+    if not description:
+        if revenue_source.payer_name:
+            description = f"{revenue_source.name} — {revenue_source.payer_name}"
+        else:
+            description = revenue_source.name
+
+    Transaction.objects.create(
+        user=request.user,
+        kind='income',
+        account=account,
+        revenue_source=revenue_source,
+        amount=amount,
+        fee=fee,
+        transaction_date=tx_date,
+        description=description[:200],
+        is_active=True,
+    )
+    suffix = f' (new source "{revenue_source.name}" saved)' if created_src else ''
+    messages.success(
+        request,
+        f'Recorded inflow of {amount:,.2f} from "{revenue_source.name}" into "{account.name}"{suffix}.'
+    )
+    return _safe_redirect(request, 'revenue')
 
 
 # ---------------------------------------------------------------------------

@@ -125,6 +125,13 @@
         {% endfor %}
       </select>
 
+      <select name="revenue_source" id="tx-revenue-source" class="hidden flex-1 min-w-[170px] rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+        <option value="">General Income (No source)</option>
+        {% for rs in revenue_sources %}
+          <option value="{{ rs.id }}">{{ rs.source_type|revenue_type_icon }} {{ rs.name }}</option>
+        {% endfor %}
+      </select>
+
       <input name="amount" id="tx-amount" type="number" step="0.01" min="0.01" placeholder="Amount" required class="flex-1 min-w-[130px] rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" />
 
       <input
@@ -186,6 +193,7 @@
                   {{ t.account.name|default:"—" }}
                 {% endif %}
                 {% if t.spent_category %} &bull; {{ t.spent_category.name }}{% endif %}
+                {% if t.revenue_source %} &bull; Source: {{ t.revenue_source.name }}{% endif %}
                 {% if t.fee and t.fee > 0 %} &bull; Tariff: {{ t.fee|money }}{% endif %}
                 {% if not t.is_active %} &bull; Deactivated{% endif %}
               </small>
@@ -226,6 +234,8 @@
                 data-tx-to-account="{{ t.to_account_id|default:'' }}"
                 data-tx-cat="{{ t.spent_category_id|default:'' }}"
                 data-tx-cat-label="{% if t.spent_category %}{{ t.spent_category.full_path }}{% endif %}"
+                data-tx-revenue-source="{{ t.revenue_source_id|default:'' }}"
+                data-tx-revenue-source-label="{% if t.revenue_source %}{{ t.revenue_source.name }}{% endif %}"
                 data-tx-amount="{{ t.amount }}"
                 data-tx-fee="{{ t.fee|default:'0.00' }}"
                 data-tx-fee-bcat="{{ t.fee_budget_category_id|default:'' }}"
@@ -310,6 +320,16 @@
             <option value="">No category</option>
             {% for c in spent_categories %}
               <option value="{{ c.id }}">{{ c.full_path }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div id="edit-tx-revenue-source-row" class="hidden flex flex-col gap-1.5">
+          <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="edit-tx-revenue-source">Revenue Source</label>
+          <select id="edit-tx-revenue-source" name="revenue_source" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+            <option value="">General Income (No source)</option>
+            {% for rs in revenue_sources %}
+              <option value="{{ rs.id }}">{{ rs.source_type|revenue_type_icon }} {{ rs.name }}</option>
             {% endfor %}
           </select>
         </div>
@@ -402,6 +422,7 @@
   var acctEl = document.getElementById('tx-account');
   var toAcctEl = document.getElementById('tx-to-account');
   var catEl = document.getElementById('tx-category');
+  var revSrcEl = document.getElementById('tx-revenue-source');
   var amtEl = document.getElementById('tx-amount');
   var feeEl = document.getElementById('tx-fee');
   var feeBcatEl = document.getElementById('tx-fee-budget-category');
@@ -417,17 +438,20 @@
       toAcctEl.classList.remove('hidden');
       toAcctEl.required = true;
       catEl.classList.add('hidden');
+      if (revSrcEl) { revSrcEl.classList.add('hidden'); revSrcEl.value = ''; }
       feeEl.classList.remove('hidden');
     } else if (k === 'income') {
       toAcctEl.classList.add('hidden');
       toAcctEl.required = false;
       catEl.classList.add('hidden');
+      if (revSrcEl) revSrcEl.classList.remove('hidden');
       feeEl.classList.add('hidden');
       feeEl.value = '';
     } else {
       toAcctEl.classList.add('hidden');
       toAcctEl.required = false;
       catEl.classList.remove('hidden');
+      if (revSrcEl) { revSrcEl.classList.add('hidden'); revSrcEl.value = ''; }
       feeEl.classList.remove('hidden');
     }
 
@@ -505,6 +529,8 @@
   var toAcctEl = document.getElementById('edit-tx-to-account');
   var catRow = document.getElementById('edit-tx-category-row');
   var catEl = document.getElementById('edit-tx-category');
+  var revSrcRow = document.getElementById('edit-tx-revenue-source-row');
+  var revSrcEl = document.getElementById('edit-tx-revenue-source');
   var amtEl = document.getElementById('edit-tx-amount');
   var amtHintEl = document.getElementById('edit-tx-amount-hint');
   var feeRow = document.getElementById('edit-tx-fee-row');
@@ -558,23 +584,40 @@
     }
   }
 
+  function ensureRevenueSourceOption(revId, revLabel) {
+    if (!revSrcEl || !revId) return;
+    var exists = Array.prototype.some.call(revSrcEl.options, function (opt) {
+      return String(opt.value) === String(revId);
+    });
+    if (!exists) {
+      var opt = document.createElement('option');
+      opt.value = String(revId);
+      opt.textContent = revLabel || ('Source #' + revId);
+      opt.dataset.tempEdit = '1';
+      revSrcEl.appendChild(opt);
+    }
+  }
+
   function updateEditState() {
     var k = isLockedKind ? origKind : kindEl.value;
     if (k === 'transfer') {
       toAcctRow.classList.remove('hidden');
       toAcctEl.required = !hasCreditorPayment && !hasCreditorDisbursement;
       catRow.classList.add('hidden');
+      if (revSrcRow) revSrcRow.classList.add('hidden');
       feeRow.classList.remove('hidden');
     } else if (k === 'income' || k === 'adjustment') {
       toAcctRow.classList.add('hidden');
       toAcctEl.required = false;
       catRow.classList.add('hidden');
+      if (revSrcRow) revSrcRow.classList.toggle('hidden', k !== 'income');
       feeRow.classList.add('hidden');
       feeEl.value = '';
     } else {
       toAcctRow.classList.add('hidden');
       toAcctEl.required = false;
       catRow.classList.toggle('hidden', isLockedKind);
+      if (revSrcRow) revSrcRow.classList.add('hidden');
       feeRow.classList.remove('hidden');
     }
 
@@ -640,6 +683,7 @@
     clearTempOptions(acctEl);
     clearTempOptions(toAcctEl);
     clearTempOptions(catEl);
+    clearTempOptions(revSrcEl);
 
     ensureAccountOption(acctEl, origAcctId);
     var toAcctId = btn.getAttribute('data-tx-to-account') || '';
@@ -653,6 +697,8 @@
     ensureAccountOption(toAcctEl, toAcctId);
     var catId = btn.getAttribute('data-tx-cat') || '';
     ensureCategoryOption(catId, btn.getAttribute('data-tx-cat-label') || '');
+    var revSrcId = btn.getAttribute('data-tx-revenue-source') || '';
+    ensureRevenueSourceOption(revSrcId, btn.getAttribute('data-tx-revenue-source-label') || '');
 
     if (isLockedKind) {
       kindEl.classList.add('hidden');
@@ -681,6 +727,7 @@
     acctEl.value = origAcctId;
     toAcctEl.value = toAcctId;
     catEl.value = catId;
+    if (revSrcEl) revSrcEl.value = revSrcId;
     amtEl.value = btn.getAttribute('data-tx-amount') || '';
     feeEl.value = origFee > 0 ? btn.getAttribute('data-tx-fee') : '';
     feeBcatEl.value = btn.getAttribute('data-tx-fee-bcat') || '';

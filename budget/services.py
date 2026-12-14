@@ -7,7 +7,7 @@ from django.utils import timezone
 from .excel import parse_xlsx
 from .models import (
     Account, Budget, BudgetCategory, BudgetGroupCategory, Creditor, Debt,
-    SpentCategory, Transaction, total
+    RevenueSource, SpentCategory, Transaction, total
 )
 
 
@@ -251,7 +251,27 @@ def compute_account_insights(account, month_str=None, timeframe='month'):
     recent_qs = Transaction.objects.filter(
         models.Q(account=account) | models.Q(to_account=account),
         is_active=True
-    ).select_related('account', 'to_account', 'spent_category').order_by('-transaction_date', '-id')[:15]
+    ).select_related('account', 'to_account', 'spent_category', 'revenue_source').order_by('-transaction_date', '-id')[:15]
+
+    rev_sources = (
+        tx_out_period.filter(kind='income')
+        .values('revenue_source__id', 'revenue_source__name', 'revenue_source__source_type')
+        .annotate(total_received=Sum('amount'))
+        .order_by('-total_received')[:8]
+    )
+    total_income_for_pct = income_amt or 1.0
+    top_revenue_sources = []
+    for r in rev_sources:
+        amt = float(r['total_received'] or 0)
+        if amt <= 0:
+            continue
+        top_revenue_sources.append({
+            'source_id': r['revenue_source__id'],
+            'name': r['revenue_source__name'] or 'General Income',
+            'source_type': r['revenue_source__source_type'] or 'other',
+            'total_received': amt,
+            'percentage': round((amt / total_income_for_pct) * 100, 1),
+        })
 
     pots = [
         {
@@ -286,6 +306,7 @@ def compute_account_insights(account, month_str=None, timeframe='month'):
         'net_flow': net_flow,
         'average_daily_spend': avg_daily_spend,
         'top_categories': top_categories,
+        'top_revenue_sources': top_revenue_sources,
         'recent_qs': recent_qs,
         'pots': pots,
     }
@@ -512,6 +533,160 @@ def compute_creditor_analysis(user, year=None):
         total_out_key='total_received',
         year=year,
     )
+
+
+def resolve_or_create_revenue_source(
+    user,
+    source_id=None,
+    source_name='',
+    source_type='other',
+    payer_name='',
+    default_account=None,
+):
+    """Find an existing RevenueSource (by id or case-insensitive name) or create a new one."""
+    valid_types = {code for code, _ in RevenueSource.SOURCE_TYPES}
+    clean_type = source_type if source_type in valid_types else 'other'
+    clean_name = (source_name or '').strip()
+    clean_payer = (payer_name or '').strip()
+
+    if source_id:
+        existing = RevenueSource.objects.filter(user=user, pk=source_id).first()
+        if existing:
+            return existing, False
+
+    if clean_name:
+        existing = RevenueSource.objects.filter(user=user, name__iexact=clean_name).first()
+        if existing:
+            if not existing.is_active:
+                existing.is_active = True
+                existing.save(update_fields=['is_active', 'updated_at'])
+            return existing, False
+        created = RevenueSource.objects.create(
+            user=user,
+            name=clean_name[:100],
+            source_type=clean_type,
+            payer_name=clean_payer[:120],
+            default_account=default_account,
+            is_active=True,
+        )
+        return created, True
+
+    return None, False
+
+
+def compute_revenue_analysis(user, year=None):
+    """Build a Revenue Source vs Months (Jan-Dec) matrix of inflow received for a given year."""
+    today = timezone.localdate()
+    try:
+        selected_year = int(year) if year is not None and str(year).strip() else today.year
+        if not (1900 <= selected_year <= 2100):
+            selected_year = today.year
+    except (ValueError, TypeError):
+        selected_year = today.year
+
+    income_qs = Transaction.objects.filter(user=user, is_active=True, kind='income')
+    tx_years = {d.year for d in income_qs.dates('transaction_date', 'year')}
+    available_years = sorted(tx_years | {today.year, selected_year}, reverse=True)
+
+    months_meta = [
+        {'num': m, 'short': calendar.month_abbr[m], 'full': calendar.month_name[m]}
+        for m in range(1, 13)
+    ]
+
+    sources = list(RevenueSource.objects.filter(user=user).order_by('-is_active', 'name', 'id'))
+    rows_map = {}
+
+    def _ensure_row(key, label, source_id=None, source_type='other', payer_name='', is_active=True):
+        if key not in rows_map:
+            rows_map[key] = {
+                'key': key,
+                'label': label,
+                'source_id': source_id,
+                'source_type': source_type,
+                'payer_name': payer_name,
+                'is_active': is_active,
+                'months': {m: Decimal('0') for m in range(1, 13)},
+                'all_time_total': Decimal('0'),
+            }
+        return rows_map[key]
+
+    for src in sources:
+        if src.is_active:
+            _ensure_row(
+                ('src', src.id),
+                src.name,
+                source_id=src.id,
+                source_type=src.source_type,
+                payer_name=src.payer_name,
+                is_active=src.is_active,
+            )
+
+    for tx in income_qs.select_related('revenue_source'):
+        if tx.revenue_source_id:
+            src = tx.revenue_source
+            key = ('src', src.id)
+            row = _ensure_row(
+                key,
+                src.name,
+                source_id=src.id,
+                source_type=src.source_type,
+                payer_name=src.payer_name,
+                is_active=src.is_active,
+            )
+        else:
+            row = _ensure_row(
+                ('general', 0),
+                'General / Unspecified Income',
+                source_id=None,
+                source_type='other',
+                payer_name='',
+                is_active=True,
+            )
+        amt = Decimal(tx.amount or 0)
+        row['all_time_total'] += amt
+        if tx.transaction_date and tx.transaction_date.year == selected_year:
+            row['months'][tx.transaction_date.month] += amt
+
+    monthly_totals = [{'month': m, 'amount': Decimal('0')} for m in range(1, 13)]
+    rows = []
+    grand_year_total = Decimal('0')
+    grand_all_time_total = Decimal('0')
+
+    for entry in sorted(rows_map.values(), key=lambda r: (r['source_id'] is None, r['label'].lower())):
+        month_cells = []
+        year_total = Decimal('0')
+        for idx in range(12):
+            m = idx + 1
+            amt = entry['months'][m]
+            year_total += amt
+            monthly_totals[idx]['amount'] += amt
+            month_cells.append({'month': m, 'amount': float(amt)})
+
+        grand_year_total += year_total
+        grand_all_time_total += entry['all_time_total']
+        rows.append({
+            'label': entry['label'],
+            'source_id': entry['source_id'],
+            'source_type': entry['source_type'],
+            'payer_name': entry['payer_name'],
+            'is_active': entry['is_active'],
+            'months': month_cells,
+            'year_total': float(year_total),
+            'all_time_total': float(entry['all_time_total']),
+        })
+
+    return {
+        'selected_year': selected_year,
+        'available_years': available_years,
+        'months': months_meta,
+        'rows': rows,
+        'monthly_totals': [
+            {'month': mt['month'], 'amount': float(mt['amount'])}
+            for mt in monthly_totals
+        ],
+        'grand_year_total': float(grand_year_total),
+        'grand_all_time_total': float(grand_all_time_total),
+    }
 
 
 CATEGORY_TEMPLATE_HEADERS = [

@@ -2,11 +2,17 @@ from django.contrib import admin
 from .models import (
     EmailConfig,
     ReportDeliveryLog,
+    RevenueSource,
     TelegramConfig,
     WeeklyReportSnapshot,
     WhatsAppConfig,
     WhatsAppDeliveryLog,
 )
+
+
+@admin.register(RevenueSource)
+class RevenueSourceAdmin(admin.ModelAdmin):
+    list_display = ('user', 'name', 'source_type', 'payer_name', 'default_account', 'is_active')
 
 
 @admin.register(WhatsAppConfig)
