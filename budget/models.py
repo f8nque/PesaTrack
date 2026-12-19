@@ -142,6 +142,11 @@ class SpentCategory(models.Model):
     )
     name = models.CharField(max_length=80)
     is_savings = models.BooleanField(default=False)
+    savings_account = models.ForeignKey(
+        Account, null=True, blank=True, related_name='savings_spent_categories',
+        on_delete=models.SET_NULL,
+        help_text="Optional destination account for savings contributions (records as transfer & counts in budget)"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
@@ -357,6 +362,10 @@ class Transaction(models.Model):
         RevenueSource, null=True, blank=True, related_name='transactions',
         on_delete=models.SET_NULL, help_text="Revenue source for income/inflow transactions"
     )
+    is_savings_reversal = models.BooleanField(
+        default=False,
+        help_text="When True on a transfer with a savings/budget category, subtracts from budget spent (same-period withdrawal)"
+    )
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     transaction_date = models.DateField(default=timezone.localdate)
     description = models.CharField(max_length=200, blank=True)
@@ -369,7 +378,7 @@ class Transaction(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['user', 'transaction_date', 'spent_category', 'account'],
-                condition=models.Q(is_active=True, spent_category__isnull=False),
+                condition=models.Q(is_active=True, spent_category__isnull=False, is_savings_reversal=False),
                 name='unique_active_transaction_per_category_date_account'
             )
         ]

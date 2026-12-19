@@ -15,7 +15,7 @@ from .models import (
     BudgetItem,
     Transaction,
 )
-from .services import compute_budget_category_actual
+from .services import compute_budget_category_actual, compute_period_budget_spend
 
 _ISO_WEEK_RE = re.compile(r'^(\d{4})-W(\d{1,2})$', re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})$')
@@ -102,17 +102,8 @@ def parse_week_spec(week_str=None, reference_date=None):
 
 
 def _period_spend_total(tx_qs):
-    """Compute budgeted spend (expenses + linked debit adjustments + linked fees) matching Budget Plan."""
-    exp_amt = tx_qs.filter(kind='expense').aggregate(t=Sum('amount'))['t'] or Decimal('0')
-    adj_amt = (
-        tx_qs.filter(kind='adjustment', adjustment_type='debit', budget_category__isnull=False)
-        .aggregate(t=Sum('amount'))['t'] or Decimal('0')
-    )
-    fee_amt = (
-        tx_qs.filter(kind__in=('expense', 'transfer'), fee__gt=0, fee_budget_category__isnull=False)
-        .aggregate(t=Sum('fee'))['t'] or Decimal('0')
-    )
-    return exp_amt + adj_amt + fee_amt
+    """Compute budgeted spend (expenses + linked debit adjustments + savings transfers - reversals + linked fees)."""
+    return compute_period_budget_spend(tx_qs)
 
 
 def _sum_field(qs, field='amount'):

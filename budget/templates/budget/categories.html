@@ -228,6 +228,9 @@
               <span class="inline-flex items-center rounded-full px-3 py-0.5 text-xs font-semibold border {% if scat.is_savings %}bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35{% else %}bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30{% endif %}">
                 {% if scat.is_savings %}Savings{% else %}Standard{% endif %}
               </span>
+              {% if scat.is_savings and scat.savings_account %}
+                <span class="block mt-1 text-xs text-slate-500 dark:text-slate-400">&rarr; {{ scat.savings_account.name }}</span>
+              {% endif %}
             </div>
             <div>
               <span class="inline-flex items-center rounded-full px-3 py-0.5 text-xs font-semibold border {% if scat.is_active %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35{% else %}bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30{% endif %}">
@@ -242,6 +245,7 @@
                 data-name="{{ scat.name|escapejs }}"
                 data-bcat="{{ scat.budget_category_id|default:'' }}"
                 data-savings="{% if scat.is_savings %}1{% else %}0{% endif %}"
+                data-savings-account="{{ scat.savings_account_id|default:'' }}"
                 data-active="{% if scat.is_active %}1{% else %}0{% endif %}"
                 data-created="{{ scat.created_at|date:'M j, Y' }}"
                 onclick="openEditCatModal(this)"
@@ -355,6 +359,16 @@
               <span><strong>As Savings</strong> (mark category as savings tracking)</span>
             </label>
           </div>
+          <div id="cat-savings-account-group" class="hidden flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="cat-savings-account">Destination Savings Account (Optional)</label>
+            <select id="cat-savings-account" name="savings_account" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="">No linked account (track only)</option>
+              {% for a in savings_accounts %}
+                <option value="{{ a.id }}">{{ a.name }} ({{ a.get_kind_display }})</option>
+              {% endfor %}
+            </select>
+            <span class="text-xs text-slate-400 dark:text-slate-500">Recording against this category deducts the source account, adds to this account as a transfer, and counts toward the budget.</span>
+          </div>
           <div class="flex flex-col gap-1.5">
             <label class="flex items-center gap-2.5 cursor-pointer text-sm text-slate-900 dark:text-slate-50">
               <input id="cat-is-active" name="is_active" type="checkbox" class="w-4 h-4 accent-[#ff6b00]" checked />
@@ -379,6 +393,20 @@
   var tier = "{{ current_tab }}";
   var tierLabel = tier === 'grouping' ? 'Budget Grouping Category' : (tier === 'budget' ? 'Budget Category' : 'Spent Category');
 
+  function syncSavingsAccountField() {
+    var cb = document.getElementById('cat-is-savings');
+    var grp = document.getElementById('cat-savings-account-group');
+    var sel = document.getElementById('cat-savings-account');
+    if (!cb || !grp) return;
+    grp.classList.toggle('hidden', !cb.checked);
+    if (!cb.checked && sel) sel.value = '';
+  }
+
+  var savingsCb = document.getElementById('cat-is-savings');
+  if (savingsCb) {
+    savingsCb.addEventListener('change', syncSavingsAccountField);
+  }
+
   window.openCreateCatModal = function () {
     document.getElementById('cat-modal-title').textContent = 'Create ' + tierLabel;
     document.getElementById('cat-submit-btn').textContent = 'Create';
@@ -397,6 +425,9 @@
       var bcatSel = document.getElementById('cat-bcat');
       if (bcatSel.options.length > 1) bcatSel.selectedIndex = 1;
       document.getElementById('cat-is-savings').checked = false;
+      var saSel = document.getElementById('cat-savings-account');
+      if (saSel) saSel.value = '';
+      syncSavingsAccountField();
       document.getElementById('cat-is-active').checked = true;
     }
     window.openModal('cat-modal');
@@ -418,6 +449,9 @@
       document.getElementById('cat-created').value = btn.getAttribute('data-created') || '';
       document.getElementById('cat-bcat').value = btn.getAttribute('data-bcat') || '';
       document.getElementById('cat-is-savings').checked = btn.getAttribute('data-savings') === '1';
+      var saSel = document.getElementById('cat-savings-account');
+      if (saSel) saSel.value = btn.getAttribute('data-savings-account') || '';
+      syncSavingsAccountField();
       document.getElementById('cat-is-active').checked = btn.getAttribute('data-active') === '1';
     }
     window.openModal('cat-modal');

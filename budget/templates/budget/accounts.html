@@ -515,6 +515,32 @@
           <span class="text-xs text-slate-400 dark:text-slate-500">Track this transfer charge under a Budget Category in your Budget Plan.</span>
         </div>
 
+        <div class="flex flex-col gap-3 rounded-[10px] border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622]/70 p-3.5">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="xfer-spent-category">Savings Category (Optional)</label>
+            <select id="xfer-spent-category" name="spent_category" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="">-- Budget-neutral transfer --</option>
+              {% for c in savings_spent_categories %}
+                <option value="{{ c.id }}" data-savings-acct-id="{% if c.savings_account_id %}{{ c.savings_account_id }}{% endif %}">{{ c.full_path }}{% if c.savings_account %} &rarr; {{ c.savings_account.name }}{% endif %}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <label class="flex items-center gap-2.5 cursor-pointer text-sm text-slate-900 dark:text-slate-50">
+            <input id="xfer-is-savings-reversal" name="is_savings_reversal" type="checkbox" class="w-4 h-4 accent-[#ff6b00]" />
+            <span><strong>Undo budget spent</strong> (negative adjustment for same-period withdrawal)</span>
+          </label>
+          <div id="xfer-bcat-group" class="hidden flex flex-col gap-1.5">
+            <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="xfer-budget-category">Direct Budget Category (Optional)</label>
+            <select id="xfer-budget-category" name="budget_category" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500">
+              <option value="">-- Use savings category's budget category --</option>
+              {% for bc in budget_categories %}
+                <option value="{{ bc.id }}">{{ bc.name }} ({{ bc.grouping.name }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <span class="text-xs text-slate-400 dark:text-slate-500">Leave blank for a normal transfer. Check "Undo budget spent" when withdrawing savings from the same budget period.</span>
+        </div>
+
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium text-slate-600 dark:text-slate-400" for="xfer-date">Date</label>
           <input id="xfer-date" name="transaction_date" type="date" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500" value="{{ today_iso }}" />
@@ -933,11 +959,31 @@
       if (!(fee > 0) && xferFeeBcatSelect) xferFeeBcatSelect.value = '';
     }
 
+    var xferScatEl = document.getElementById('xfer-spent-category');
+    var xferBcatEl = document.getElementById('xfer-budget-category');
+    var xferBcatGroup = document.getElementById('xfer-bcat-group');
+    var xferRevEl = document.getElementById('xfer-is-savings-reversal');
+    var isRev = Boolean(xferRevEl && xferRevEl.checked);
+    var hasSavingsLink = Boolean((xferScatEl && xferScatEl.value) || (xferBcatEl && xferBcatEl.value));
+    if (xferBcatGroup) {
+      xferBcatGroup.classList.toggle('hidden', !isRev);
+      if (!isRev && xferBcatEl) xferBcatEl.value = '';
+    }
+
     if (fromAcct && toAcct && amt > 0) {
       var totalDeducted = amt + fee;
       var rem = fromAcct.balance - totalDeducted;
       var html = '<div>Deducted from <strong class="text-slate-900 dark:text-slate-50">' + fromAcct.name + '</strong>: <span class="text-red-600 dark:text-red-400 font-bold">' + window.formatMoney(totalDeducted) + '</span> <span class="text-slate-500 dark:text-slate-400">(' + window.formatMoney(amt) + ' transfer + ' + window.formatMoney(fee) + ' tariff)</span></div>';
       html += '<div>Credited to <strong class="text-slate-900 dark:text-slate-50">' + toAcct.name + '</strong>: <span class="text-emerald-600 dark:text-emerald-400 font-bold">' + window.formatMoney(amt) + '</span></div>';
+      if (isRev && hasSavingsLink) {
+        html += '<div class="text-xs font-semibold text-sky-600 dark:text-sky-400">Budget impact: -' + window.formatMoney(amt) + ' (undoes budget spent for this period)</div>';
+      } else if (isRev && !hasSavingsLink) {
+        html += '<div class="text-xs font-semibold text-amber-600 dark:text-amber-400">Pick a savings or budget category to undo budget spent.</div>';
+      } else if (hasSavingsLink) {
+        html += '<div class="text-xs font-semibold text-sky-600 dark:text-sky-400">Budget impact: +' + window.formatMoney(amt) + ' (reduces remaining savings budget)</div>';
+      } else {
+        html += '<div class="text-xs text-slate-500 dark:text-slate-400">Budget impact: Neutral (no change to budget spent)</div>';
+      }
       if (totalDeducted > fromAcct.balance) {
         html += '<div class="mt-1 font-semibold text-red-600 dark:text-red-400">&#9888;&#65039; Insufficient balance: Total deduction (' + window.formatMoney(totalDeducted) + ') exceeds available balance (' + window.formatMoney(fromAcct.balance) + ') in ' + fromAcct.name + '.</div>';
       } else if (fromAcct.minimum_balance > 0 && rem < fromAcct.minimum_balance) {
@@ -954,11 +1000,30 @@
     el.addEventListener('change', updateTransferPreview);
     el.addEventListener('input', updateTransferPreview);
   });
+  var xferScatInput = document.getElementById('xfer-spent-category');
+  var xferBcatInput = document.getElementById('xfer-budget-category');
+  var xferRevInput = document.getElementById('xfer-is-savings-reversal');
+  [xferScatInput, xferBcatInput, xferRevInput].forEach(function (el) {
+    if (el) el.addEventListener('change', updateTransferPreview);
+  });
+  if (xferScatInput) {
+    xferScatInput.addEventListener('change', function () {
+      var opt = xferScatInput.options[xferScatInput.selectedIndex];
+      var destId = opt ? opt.getAttribute('data-savings-acct-id') : '';
+      if (destId && !(xferRevInput && xferRevInput.checked) && destId !== String(xferFrom.value)) {
+        xferTo.value = destId;
+      }
+      updateTransferPreview();
+    });
+  }
 
   window.openTransferModal = function (fromId, toId) {
     xferAmt.value = '';
     xferFee.value = '';
     if (xferFeeBcatSelect) xferFeeBcatSelect.value = '';
+    if (xferScatInput) xferScatInput.value = '';
+    if (xferBcatInput) xferBcatInput.value = '';
+    if (xferRevInput) xferRevInput.checked = false;
     document.getElementById('xfer-date').value = todayIso;
     document.getElementById('xfer-narrative').value = '';
     if (xferSubmitBtn) xferSubmitBtn.disabled = !hasFundedXferAccounts;

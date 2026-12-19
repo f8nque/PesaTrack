@@ -142,7 +142,11 @@
           </div>
 
           <div class="sm:text-right lg:w-28">
-            <span class="text-base font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{{ tx.amount|money }}</span>
+            {% if tx.is_savings_reversal %}
+              <span class="text-base font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">-{{ tx.amount|money }}</span>
+            {% else %}
+              <span class="text-base font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{{ tx.amount|money }}</span>
+            {% endif %}
           </div>
 
           <div class="lg:w-24 lg:text-center">
@@ -152,9 +156,11 @@
           </div>
 
           <div class="sm:col-span-2 lg:col-span-1 lg:w-80 flex flex-wrap items-center justify-end gap-1.5">
-            {% if tx.is_fee  or tx.parent_kind == 'adjustment'%}
+            {% if tx.is_fee or tx.parent_kind == 'adjustment' or tx.is_savings_reversal %}
               <span class="inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold border bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/35 whitespace-nowrap">
-                {% if tx.parent_kind == 'transfer' %}
+                {% if tx.is_savings_reversal %}
+                Savings Undo
+                {% elif tx.parent_kind == 'transfer' %}
                 Transfer Fee
                 {% elif tx.parent_kind == 'adjustment' %}
                 Account Adjustment
@@ -316,12 +322,19 @@
                   data-cat-id="{{ c.id }}"
                   data-cat-name="{{ c.name }}"
                   data-cat-path="{{ c.full_path }}"
+                  data-savings-acct-id="{% if c.is_savings and c.savings_account_id %}{{ c.savings_account_id }}{% endif %}"
+                  data-savings-acct-name="{% if c.is_savings and c.savings_account %}{{ c.savings_account.name }}{% endif %}"
                   onclick="pickCategory(this)"
                 >
                   <div class="flex flex-col gap-0.5">
                     <div class="flex items-center justify-between gap-2">
                       <span class="text-sm font-semibold text-slate-900 dark:text-slate-50">{{ c.name }}</span>
-                      <span class="dup-item-badge hidden rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[0.72rem] font-semibold text-red-500 dark:text-red-400 whitespace-nowrap">Already recorded</span>
+                      <div class="flex items-center gap-1.5">
+                        {% if c.is_savings and c.savings_account %}
+                          <span class="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[0.72rem] font-semibold text-sky-700 dark:text-sky-400 whitespace-nowrap">&rarr; {{ c.savings_account.name }}</span>
+                        {% endif %}
+                        <span class="dup-item-badge hidden rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[0.72rem] font-semibold text-red-500 dark:text-red-400 whitespace-nowrap">Already recorded</span>
+                      </div>
                     </div>
                     <div class="text-xs text-slate-400 dark:text-slate-500">{{ c.full_path }}</div>
                   </div>
@@ -332,6 +345,7 @@
             </div>
           </div>
 
+          <div id="savings-dest-banner" class="hidden rounded-[10px] border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-700 dark:text-sky-300"></div>
           <span class="text-xs text-slate-400 dark:text-slate-500">
             Select or search the granular spent category (e.g. supermarket, MEAT, milk). Duplicate entries for the same category, date, and account are restricted.
           </span>
@@ -396,6 +410,30 @@
   var catSearchInput = document.getElementById('cat-search-input');
   var dupWarnBadge = document.getElementById('dup-warn-badge');
   var catTrigger = document.getElementById('cat-picker-trigger');
+  var savingsDestBanner = document.getElementById('savings-dest-banner');
+
+  function refreshSavingsBanner() {
+    if (!savingsDestBanner) return;
+    var selectedId = catInput.value;
+    var opt = selectedId
+      ? document.querySelector('#cat-options-list .cat-option[data-cat-id="' + selectedId + '"]')
+      : null;
+    var destId = opt ? (opt.getAttribute('data-savings-acct-id') || '') : '';
+    var destName = opt ? (opt.getAttribute('data-savings-acct-name') || '') : '';
+    var srcId = acctSelect ? String(acctSelect.value || '') : '';
+    if (destId && destName) {
+      if (srcId && srcId === String(destId)) {
+        savingsDestBanner.textContent = '⚠ This savings category transfers to ' + destName + '. Please choose a different source account.';
+        savingsDestBanner.className = 'rounded-[10px] border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400';
+      } else {
+        savingsDestBanner.textContent = 'Savings transfer: deducts the selected account, adds to ' + destName + ', and counts toward the budget.';
+        savingsDestBanner.className = 'rounded-[10px] border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-700 dark:text-sky-300';
+      }
+      savingsDestBanner.classList.remove('hidden');
+    } else {
+      savingsDestBanner.classList.add('hidden');
+    }
+  }
 
   function isCatRecorded(catId, dStr, acctId) {
     if (!catId || !dStr) return false;
@@ -438,6 +476,7 @@
       catPathEl.textContent = 'Miscellaneous spend without a specific category';
     }
     catClearBtn.classList.toggle('hidden', !catId);
+    refreshSavingsBanner();
     refreshDuplicateStates();
   }
 
@@ -562,6 +601,7 @@
   if (acctSelect) {
     acctSelect.addEventListener('change', function () {
       syncSpendLimit();
+      refreshSavingsBanner();
       refreshDuplicateStates();
     });
   }

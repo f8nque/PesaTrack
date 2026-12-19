@@ -45,10 +45,10 @@ from .reporting import compute_weekly_executive_summary, parse_week_spec
 from .services import (
     build_categories_template_sheets, compute_account_insights,
     compute_budget_category_actual, compute_creditor_analysis, compute_debt_analysis,
-    compute_revenue_analysis, compute_summary, import_categories_from_xlsx,
-    parse_month, reconcile_account_balance, resolve_default_account,
-    resolve_or_create_revenue_source, resolve_or_register_creditor_account,
-    resolve_or_register_debtor_account,
+    compute_period_budget_spend, compute_revenue_analysis, compute_summary,
+    import_categories_from_xlsx, parse_month, reconcile_account_balance,
+    resolve_default_account, resolve_or_create_revenue_source,
+    resolve_or_register_creditor_account, resolve_or_register_debtor_account,
 )
 from .templatetags.budget_extras import ACCOUNT_KINDS_META, REVENUE_SOURCE_TYPES_META
 from .whatsapp import (
@@ -208,7 +208,7 @@ def today_view(request):
     )
     categories = list(
         SpentCategory.objects.filter(user=request.user)
-        .select_related('budget_category__grouping')
+        .select_related('budget_category__grouping', 'savings_account')
         .order_by('name')
     )
     active_categories = [c for c in categories if c.is_active]
@@ -229,25 +229,46 @@ def today_view(request):
         if tx.account_id and tx.account_id not in acct_bal_map:
             acct_bal_map[tx.account_id] = f"{Decimal(tx.account.balance or 0):.2f}"
         acct_bal_str = acct_bal_map.get(tx.account_id, '0.00')
-        if tx.kind == 'expense' or tx.kind == 'adjustment':
-            cat_name = tx.spent_category.name if tx.spent_category else 'Uncategorised'
+        is_savings_tx = (
+            tx.kind == 'transfer'
+            and (
+                tx.is_savings_reversal
+                or (tx.spent_category and tx.spent_category.is_savings)
+                or tx.budget_category_id
+            )
+        )
+        if tx.kind == 'expense' or tx.kind == 'adjustment' or is_savings_tx:
+            cat_name = (
+                tx.spent_category.name
+                if tx.spent_category
+                else (tx.budget_category.name if tx.budget_category else 'Uncategorised')
+            )
             adjustment_cat_name = tx.budget_category if tx.kind == 'adjustment' else cat_name
             cat_path = (
                 tx.spent_category.full_path
                 if (tx.spent_category and tx.spent_category.full_path != cat_name)
-                else ''
+                else (f"{tx.budget_category.grouping.name} > {tx.budget_category.name}" if (is_savings_tx and tx.budget_category) else '')
             )
+            subtitle_extra = ''
+            if is_savings_tx:
+                dest_name = tx.to_account.name if tx.to_account else 'Account'
+                if tx.is_savings_reversal:
+                    subtitle_extra = f"Undo budget spent • {acct_name} → {dest_name}"
+                else:
+                    subtitle_extra = f"Savings → {dest_name}"
             all_spend_entries.append({
                 'id': tx.id,
                 'is_fee': False,
                 'parent_kind': tx.kind,
+                'is_savings_transfer': bool(is_savings_tx),
+                'is_savings_reversal': bool(tx.is_savings_reversal),
                 'narrative': tx.description or cat_name,
                 'raw_description': tx.description,
                 'account_id': tx.account_id,
                 'account_name': acct_name,
                 'account_balance_str': acct_bal_str,
                 'adjustment_account_name': adjustment_cat_name,
-                'subtitle_extra': '',
+                'subtitle_extra': subtitle_extra,
                 'spent_category_id': tx.spent_category_id,
                 'category_name': cat_name,
                 'category_path': cat_path,
@@ -314,7 +335,10 @@ def today_view(request):
     active_count = sum(1 for entry in all_spend_entries if entry['is_active'])
     deactivated_count = len(all_spend_entries) - active_count
     today_total = sum(
-        (entry['amount'] for entry in all_spend_entries if entry['is_active']),
+        (
+            -entry['amount'] if entry.get('is_savings_reversal') else entry['amount']
+            for entry in all_spend_entries if entry['is_active']
+        ),
         Decimal('0')
     )
 
@@ -323,6 +347,7 @@ def today_view(request):
         user=request.user,
         is_active=True,
         spent_category__isnull=False,
+        is_savings_reversal=False,
     ).values('id', 'spent_category_id', 'account_id', 'transaction_date')
     recorded_map = {}
     for row in active_cat_dates:
@@ -398,8 +423,25 @@ def today_save(request):
     instance = None
     if tx_id:
         instance = get_object_or_404(Transaction, pk=tx_id, user=request.user)
+        if instance.kind == 'transfer' and instance.is_savings_reversal:
+            messages.error(request, 'Edit savings reversal transfers from the Transactions page.')
+            return redirect('today')
     else:
         is_active = True
+
+    target_kind = 'expense'
+    to_account = None
+    is_savings_reversal = False
+    if spent_category and spent_category.is_savings and spent_category.savings_account_id:
+        target_kind = 'transfer'
+        to_account = spent_category.savings_account
+        if account and to_account.pk == account.pk:
+            messages.error(
+                request,
+                f'"{spent_category.name}" transfers to "{to_account.name}". '
+                f'Pick a different source account to fund this savings category.'
+            )
+            return redirect('today')
 
     # Enforce sufficient account balance when recording/keeping an active spend
     if is_active:
@@ -409,7 +451,7 @@ def today_save(request):
             return redirect('today')
 
     # Enforce one active entry per category, date, and account
-    if spent_category and is_active:
+    if spent_category and is_active and not is_savings_reversal:
         existing = _find_duplicate_category_tx(
             request.user, tx_date, spent_category, account,
             exclude_pk=instance.pk if instance else None,
@@ -424,26 +466,38 @@ def today_save(request):
             return redirect('today')
 
     if instance:
+        instance.kind = target_kind
         instance.transaction_date = tx_date
         instance.spent_category = spent_category
         instance.account = account
+        instance.to_account = to_account
+        instance.is_savings_reversal = is_savings_reversal
         instance.amount = amount
         instance.description = narrative
         instance.is_active = is_active
         instance.save()
-        messages.success(request, f'Spend TX-{instance.id} updated.')
+        label = 'Savings transfer' if target_kind == 'transfer' else 'Spend'
+        messages.success(request, f'{label} TX-{instance.id} updated.')
     else:
         tx = Transaction.objects.create(
             user=request.user,
-            kind='expense',
+            kind=target_kind,
             account=account,
+            to_account=to_account,
             spent_category=spent_category,
+            is_savings_reversal=is_savings_reversal,
             amount=amount,
             transaction_date=tx_date,
             description=narrative,
             is_active=True,
         )
-        messages.success(request, f'Spend TX-{tx.id} recorded.')
+        if target_kind == 'transfer':
+            messages.success(
+                request,
+                f'Savings TX-{tx.id} transferred from {account.name} to {to_account.name} and deducted from budget.'
+            )
+        else:
+            messages.success(request, f'Spend TX-{tx.id} recorded.')
 
     return redirect('today')
 
@@ -468,8 +522,13 @@ def categories_view(request):
     )
     spent_cats = list(
         SpentCategory.objects.filter(user=request.user)
-        .select_related('budget_category__grouping')
+        .select_related('budget_category__grouping', 'savings_account')
         .order_by('name')
+    )
+    savings_accounts = list(
+        Account.objects.filter(user=request.user, is_archived=False)
+        .exclude(kind__in=('debtors', 'creditors'))
+        .order_by('-is_pot', 'name')
     )
 
     filtered_groups = [g for g in groups if not q or q in g.name.lower()]
@@ -480,6 +539,7 @@ def categories_view(request):
     filtered_spent_cats = [
         s for s in spent_cats
         if not q or q in s.name.lower() or q in s.full_path.lower()
+        or (s.savings_account and q in s.savings_account.name.lower())
     ]
 
     ctx = {
@@ -489,6 +549,7 @@ def categories_view(request):
         'groups': groups,
         'budget_cats': budget_cats,
         'spent_cats': spent_cats,
+        'savings_accounts': savings_accounts,
         'filtered_groups': filtered_groups,
         'filtered_budget_cats': filtered_budget_cats,
         'filtered_spent_cats': filtered_spent_cats,
@@ -559,6 +620,14 @@ def categories_save(request):
         bcat_id = (request.POST.get('budget_category') or '').strip()
         bcat = get_object_or_404(BudgetCategory, pk=bcat_id, user=request.user) if bcat_id else None
         is_savings = request.POST.get('is_savings') == 'on'
+        savings_acct_id = (request.POST.get('savings_account') or '').strip()
+        savings_account = None
+        if savings_acct_id and is_savings:
+            savings_account = get_object_or_404(
+                Account.objects.exclude(kind__in=('debtors', 'creditors')),
+                pk=savings_acct_id,
+                user=request.user,
+            )
         is_active = request.POST.get('is_active') == 'on'
 
         if item_id:
@@ -566,6 +635,7 @@ def categories_save(request):
             obj.name = name
             obj.budget_category = bcat
             obj.is_savings = is_savings
+            obj.savings_account = savings_account
             obj.is_active = is_active
             obj.save()
             messages.success(request, f'Spent category "{obj.name}" updated.')
@@ -575,6 +645,7 @@ def categories_save(request):
                 name=name,
                 budget_category=bcat,
                 is_savings=is_savings,
+                savings_account=savings_account,
                 is_active=is_active if 'is_active_submitted' in request.POST else True,
             )
             messages.success(request, f'Spent category "{obj.name}" created.')
@@ -705,6 +776,8 @@ def transactions_view(request):
             'account',
             'to_account',
             'spent_category__budget_category__grouping',
+            'spent_category__savings_account',
+            'budget_category__grouping',
             'fee_budget_category__grouping',
             'debt',
             'creditor',
@@ -719,13 +792,19 @@ def transactions_view(request):
     default_account = next((a for a in active_accounts if a.is_default), active_accounts[0] if active_accounts else None)
     spent_cats = list(
         SpentCategory.objects.filter(user=request.user, is_active=True)
-        .select_related('budget_category__grouping')
+        .select_related('budget_category__grouping', 'savings_account')
         .order_by('name')
     )
+    savings_spent_cats = [c for c in spent_cats if c.is_savings]
     budget_categories = list(
         BudgetCategory.objects.filter(user=request.user, is_active=True)
         .select_related('grouping')
         .order_by('grouping__priority', 'name')
+    )
+    savings_spent_categories = list(
+        SpentCategory.objects.filter(user=request.user, is_active=True, is_savings=True)
+        .select_related('budget_category__grouping', 'savings_account')
+        .order_by('name')
     )
     revenue_sources = list(
         RevenueSource.objects.filter(user=request.user, is_active=True)
@@ -773,6 +852,7 @@ def transactions_view(request):
         'active_accounts': active_accounts,
         'default_account': default_account,
         'spent_categories': spent_cats,
+        'savings_spent_categories': savings_spent_cats,
         'budget_categories': budget_categories,
         'revenue_sources': revenue_sources,
         'accounts_json': json.dumps(accounts_meta),
@@ -804,17 +884,52 @@ def transactions_add(request):
     account = get_object_or_404(Account, pk=acct_id, user=request.user) if acct_id else resolve_default_account(request.user)
     to_account = None
     spent_category = None
+    budget_category = None
+    is_savings_reversal = False
 
     if kind == 'transfer':
-        if not to_acct_id:
+        is_savings_reversal = request.POST.get('is_savings_reversal') == 'on'
+        xfer_cat_id = (request.POST.get('transfer_category') or request.POST.get('category') or '').strip()
+        xfer_bcat_id = (request.POST.get('budget_category') or '').strip()
+        if xfer_cat_id:
+            spent_category = get_object_or_404(SpentCategory, pk=xfer_cat_id, user=request.user)
+        if xfer_bcat_id.isdigit():
+            budget_category = get_object_or_404(BudgetCategory, pk=int(xfer_bcat_id), user=request.user)
+        if is_savings_reversal and not (spent_category or budget_category):
+            messages.error(request, 'Select a savings or budget category to undo budget spent.')
+            return _safe_redirect(request, 'transactions')
+        if not to_acct_id and spent_category and spent_category.savings_account_id and not is_savings_reversal:
+            to_account = spent_category.savings_account
+        elif not to_acct_id:
             messages.error(request, 'Pick a destination account for the transfer.')
             return _safe_redirect(request, 'transactions')
-        to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
+        else:
+            to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
         if to_account.pk == account.pk:
             messages.error(request, 'Pick two different accounts for a transfer.')
             return _safe_redirect(request, 'transactions')
+        if spent_category and not is_savings_reversal:
+            existing = _find_duplicate_category_tx(request.user, tx_date, spent_category, account)
+            if existing:
+                acct_label = account.name if account else 'No account'
+                messages.error(
+                    request,
+                    f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
+                    f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
+                )
+                return _safe_redirect(request, 'transactions')
     elif kind == 'expense' and cat_id:
         spent_category = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+        if spent_category.is_savings and spent_category.savings_account_id:
+            kind = 'transfer'
+            to_account = spent_category.savings_account
+            if to_account.pk == account.pk:
+                messages.error(
+                    request,
+                    f'"{spent_category.name}" transfers to "{to_account.name}". '
+                    f'Pick a different source account to fund this savings category.'
+                )
+                return _safe_redirect(request, 'transactions')
         existing = _find_duplicate_category_tx(request.user, tx_date, spent_category, account)
         if existing:
             acct_label = account.name if account else 'No account'
@@ -854,15 +969,22 @@ def transactions_add(request):
         account=account,
         to_account=to_account,
         spent_category=spent_category,
+        budget_category=budget_category,
         fee_budget_category=fee_budget_category,
         revenue_source=revenue_source,
+        is_savings_reversal=is_savings_reversal,
         amount=amount,
         fee=fee,
         transaction_date=tx_date,
         description=description,
         is_active=True,
     )
-    messages.success(request, f'{kind.capitalize()} recorded.')
+    if kind == 'transfer' and is_savings_reversal:
+        messages.success(request, 'Transfer recorded and budget spent reduced (reversal).')
+    elif kind == 'transfer' and ((spent_category and spent_category.is_savings) or budget_category):
+        messages.success(request, f'Savings transfer recorded to {to_account.name} and deducted from budget.')
+    else:
+        messages.success(request, f'{kind.capitalize()} recorded.')
     return _safe_redirect(request, 'transactions')
 
 
@@ -900,24 +1022,50 @@ def transactions_edit(request, pk):
 
     to_account = None
     spent_category = None
+    budget_category = tx.budget_category if (tx.kind == 'adjustment' or tx.debt_id) else None
     fee_budget_category = None
     revenue_source = None
+    is_savings_reversal = False
 
     if kind == 'transfer':
         if linked_disbursement:
             to_account = tx.to_account
         else:
+            is_savings_reversal = request.POST.get('is_savings_reversal') == 'on'
+            xfer_cat_id = (request.POST.get('transfer_category') or request.POST.get('category') or '').strip()
+            xfer_bcat_id = (request.POST.get('budget_category') or '').strip()
+            if xfer_cat_id and not tx.creditor_id:
+                spent_category = get_object_or_404(SpentCategory, pk=xfer_cat_id, user=request.user)
+            if xfer_bcat_id.isdigit() and not tx.creditor_id:
+                budget_category = get_object_or_404(BudgetCategory, pk=int(xfer_bcat_id), user=request.user)
+            if is_savings_reversal and not (spent_category or budget_category):
+                messages.error(request, 'Select a savings or budget category to undo budget spent.')
+                return _safe_redirect(request, 'transactions')
             to_acct_id = (request.POST.get('to_account') or '').strip()
             if not to_acct_id:
                 if tx.creditor_id:
                     to_account = None
+                elif spent_category and spent_category.savings_account_id and not is_savings_reversal:
+                    to_account = spent_category.savings_account
                 else:
                     messages.error(request, 'Pick a destination account for the transfer.')
                     return _safe_redirect(request, 'transactions')
             else:
                 to_account = get_object_or_404(Account, pk=to_acct_id, user=request.user)
-                if account and to_account.pk == account.pk:
-                    messages.error(request, 'Pick two different accounts for a transfer.')
+            if to_account and account and to_account.pk == account.pk:
+                messages.error(request, 'Pick two different accounts for a transfer.')
+                return _safe_redirect(request, 'transactions')
+            if is_active and spent_category and not is_savings_reversal:
+                existing = _find_duplicate_category_tx(
+                    request.user, tx_date, spent_category, account, exclude_pk=tx.pk
+                )
+                if existing:
+                    acct_label = account.name if account else 'No account'
+                    messages.error(
+                        request,
+                        f'An entry for category "{spent_category.name}" on {tx_date} for "{acct_label}" '
+                        f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
+                    )
                     return _safe_redirect(request, 'transactions')
     elif kind == 'income' or kind == 'adjustment':
         fee = Decimal('0')
@@ -929,6 +1077,16 @@ def transactions_edit(request, pk):
         cat_id = (request.POST.get('category') or '').strip()
         if cat_id and not tx.debt_id:
             spent_category = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+            if spent_category.is_savings and spent_category.savings_account_id:
+                kind = 'transfer'
+                to_account = spent_category.savings_account
+                if account and to_account.pk == account.pk:
+                    messages.error(
+                        request,
+                        f'"{spent_category.name}" transfers to "{to_account.name}". '
+                        f'Pick a different source account to fund this savings category.'
+                    )
+                    return _safe_redirect(request, 'transactions')
         if is_active and spent_category:
             existing = _find_duplicate_category_tx(
                 request.user, tx_date, spent_category, account, exclude_pk=tx.pk
@@ -969,8 +1127,10 @@ def transactions_edit(request, pk):
     tx.account = account
     tx.to_account = to_account
     tx.spent_category = spent_category
+    tx.budget_category = budget_category
     tx.fee_budget_category = fee_budget_category
     tx.revenue_source = revenue_source
+    tx.is_savings_reversal = is_savings_reversal
     tx.amount = amount
     tx.fee = fee
     tx.transaction_date = tx_date
@@ -1033,7 +1193,7 @@ def transactions_toggle(request, pk):
         tx.save(update_fields=['is_active'])
         messages.success(request, f'TX-{tx.id} deactivated.')
     else:
-        if tx.spent_category:
+        if tx.spent_category and not tx.is_savings_reversal:
             dup = _find_duplicate_category_tx(
                 request.user, tx.transaction_date, tx.spent_category, tx.account, exclude_pk=tx.pk
             )
@@ -1153,6 +1313,11 @@ def accounts_view(request):
         .select_related('grouping')
         .order_by('grouping__priority', 'name')
     )
+    savings_spent_categories = list(
+        SpentCategory.objects.filter(user=request.user, is_active=True, is_savings=True)
+        .select_related('budget_category__grouping', 'savings_account')
+        .order_by('name')
+    )
     revenue_sources = list(
         RevenueSource.objects.filter(user=request.user, is_active=True)
         .select_related('default_account')
@@ -1186,6 +1351,7 @@ def accounts_view(request):
         'low_balance_count': low_balance_count,
         'account_kinds': account_kinds,
         'budget_categories': budget_categories,
+        'savings_spent_categories': savings_spent_categories,
         'revenue_sources': revenue_sources,
         'revenue_source_types': RevenueSource.SOURCE_TYPES,
         'revenue_sources_json': json.dumps(revenue_sources_meta),
@@ -1306,19 +1472,51 @@ def accounts_transfer(request):
         if fee > 0 and fee_bcat_id.isdigit() else None
     )
 
+    is_savings_reversal = request.POST.get('is_savings_reversal') == 'on'
+    scat_id = (request.POST.get('spent_category') or '').strip()
+    spent_category = (
+        get_object_or_404(SpentCategory, pk=int(scat_id), user=request.user)
+        if scat_id.isdigit() else None
+    )
+    bcat_id = (request.POST.get('budget_category') or '').strip()
+    budget_category = (
+        get_object_or_404(BudgetCategory, pk=int(bcat_id), user=request.user)
+        if bcat_id.isdigit() else None
+    )
+    if is_savings_reversal and not (spent_category or budget_category):
+        messages.error(request, 'Select a savings or budget category to undo budget spent.')
+        return redirect('accounts')
+    if spent_category and not is_savings_reversal:
+        existing = _find_duplicate_category_tx(request.user, tx_date, spent_category, from_acct)
+        if existing:
+            messages.error(
+                request,
+                f'An entry for category "{spent_category.name}" on {tx_date} for "{from_acct.name}" '
+                f'already exists (TX-{existing.id}). Only one entry per category, date, and account is allowed.'
+            )
+            return redirect('accounts')
+
     Transaction.objects.create(
         user=request.user,
         kind='transfer',
         account=from_acct,
         to_account=to_acct,
+        spent_category=spent_category,
+        budget_category=budget_category,
         fee_budget_category=fee_budget_category,
+        is_savings_reversal=is_savings_reversal,
         amount=amount,
         fee=fee,
         transaction_date=tx_date,
         description=narrative,
         is_active=True,
     )
-    messages.success(request, f'Transferred {amount} from {from_acct.name} to {to_acct.name}.')
+    if is_savings_reversal:
+        messages.success(request, f'Transferred {amount} from {from_acct.name} to {to_acct.name} and reduced budget spent.')
+    elif spent_category or budget_category:
+        messages.success(request, f'Savings transfer of {amount} from {from_acct.name} to {to_acct.name} recorded against budget.')
+    else:
+        messages.success(request, f'Transferred {amount} from {from_acct.name} to {to_acct.name}.')
     return redirect('accounts')
 
 
@@ -1447,16 +1645,7 @@ def budget_view(request):
             transaction_date__gte=current_budget.start_date,
             transaction_date__lte=current_budget.end_date,
         )
-        exp_amt = period_txs.filter(kind='expense').aggregate(t=Sum('amount'))['t'] or Decimal('0')
-        adj_amt = (
-            period_txs.filter(kind='adjustment', adjustment_type='debit', budget_category__isnull=False)
-            .aggregate(t=Sum('amount'))['t'] or Decimal('0')
-        )
-        fee_amt = (
-            period_txs.filter(kind__in=('expense', 'transfer'), fee__gt=0, fee_budget_category__isnull=False)
-            .aggregate(t=Sum('fee'))['t'] or Decimal('0')
-        )
-        actual_spent_period = exp_amt + adj_amt + fee_amt
+        actual_spent_period = compute_period_budget_spend(period_txs)
 
         groups_map = {
             g.id: {
@@ -1912,7 +2101,7 @@ def debts_add(request):
 
 
 def _find_duplicate_category_tx(user, tx_date, spent_category, account, exclude_pk=None):
-    """Return an active transaction matching (user, date, spent_category, account), if any."""
+    """Return an active non-reversal transaction matching (user, date, spent_category, account), if any."""
     if not spent_category:
         return None
     qs = Transaction.objects.filter(
@@ -1921,6 +2110,7 @@ def _find_duplicate_category_tx(user, tx_date, spent_category, account, exclude_
         spent_category=spent_category,
         account=account,
         is_active=True,
+        is_savings_reversal=False,
     )
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)

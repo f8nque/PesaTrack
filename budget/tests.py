@@ -1,3 +1,4 @@
+import calendar
 import io
 import json
 from datetime import date, timedelta
@@ -11,6 +12,7 @@ from .models import (
     Account, BudgetGroupCategory, BudgetCategory, SpentCategory,
     Creditor, Debt, RevenueSource, Transaction, Budget, BudgetItem
 )
+from .reporting import compute_weekly_executive_summary
 from .services import (
     CATEGORY_TEMPLATE_HEADERS, compute_account_insights, compute_creditor_analysis,
     compute_debt_analysis, compute_revenue_analysis, compute_summary,
@@ -2766,3 +2768,219 @@ class RevenueAndInflowTests(TestCase):
         })
         self.assertEqual(res_404_recv.status_code, 404)
         self.assertTrue(RevenueSource.objects.filter(pk=service.id).exists())
+
+
+class SavingsAccountAndReversalTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='saveuser', password='password123')
+        self.other_user = User.objects.create_user(username='othersave', password='password123')
+        self.client.force_login(self.user)
+        self.today = timezone.localdate()
+
+        self.bank = Account.objects.create(
+            user=self.user, name='Main Bank', kind='bank',
+            opening_balance=Decimal('50000.00'), is_default=True,
+        )
+        self.mmf = Account.objects.create(
+            user=self.user, name='CIC MMF', kind='mmf',
+            opening_balance=Decimal('10000.00'), is_pot=True,
+        )
+        self.group = BudgetGroupCategory.objects.create(user=self.user, name='SAVINGS', priority=1)
+        self.bcat = BudgetCategory.objects.create(
+            user=self.user, grouping=self.group, name='Emergency Fund', category_type='savings', is_active=True
+        )
+        self.scat = SpentCategory.objects.create(
+            user=self.user,
+            budget_category=self.bcat,
+            name='MMF Deposit',
+            is_savings=True,
+            savings_account=self.mmf,
+            is_active=True,
+        )
+        month_start = self.today.replace(day=1)
+        last_day = calendar.monthrange(self.today.year, self.today.month)[1]
+        month_end = self.today.replace(day=last_day)
+        self.budget = Budget.objects.create(
+            user=self.user,
+            name='Monthly Plan',
+            start_date=month_start,
+            end_date=month_end,
+            allocated_amount=Decimal('20000.00'),
+        )
+        BudgetItem.objects.create(budget=self.budget, budget_category=self.bcat, amount=Decimal('10000.00'))
+
+    def test_categories_save_links_and_clears_savings_account(self):
+        # Update with is_savings=on and savings_account set
+        res = self.client.post('/categories/save/', {
+            'tier': 'spent',
+            'id': self.scat.id,
+            'name': 'MMF Deposit',
+            'budget_category': self.bcat.id,
+            'is_savings': 'on',
+            'savings_account': self.mmf.id,
+            'is_active': 'on',
+            'is_active_submitted': '1',
+        })
+        self.assertEqual(res.status_code, 302)
+        self.scat.refresh_from_db()
+        self.assertTrue(self.scat.is_savings)
+        self.assertEqual(self.scat.savings_account_id, self.mmf.id)
+
+        # Unchecking is_savings clears savings_account
+        self.client.post('/categories/save/', {
+            'tier': 'spent',
+            'id': self.scat.id,
+            'name': 'MMF Deposit',
+            'budget_category': self.bcat.id,
+            'savings_account': self.mmf.id,
+            'is_active': 'on',
+            'is_active_submitted': '1',
+        })
+        self.scat.refresh_from_db()
+        self.assertFalse(self.scat.is_savings)
+        self.assertIsNone(self.scat.savings_account_id)
+
+        # Cross-user isolation: other user cannot link self.mmf
+        self.client.force_login(self.other_user)
+        res_404 = self.client.post('/categories/save/', {
+            'tier': 'spent',
+            'name': 'Hijack Save',
+            'is_savings': 'on',
+            'savings_account': self.mmf.id,
+            'is_active_submitted': '1',
+        })
+        self.assertEqual(res_404.status_code, 404)
+
+    def test_today_savings_transfer_updates_accounts_and_budget(self):
+        # Same-account transfer is rejected
+        self.client.post('/today/save/', {
+            'date': self.today.isoformat(),
+            'account': self.mmf.id,
+            'category': self.scat.id,
+            'amount': '1000.00',
+            'narrative': 'Self transfer',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        # Valid savings contribution from bank -> mmf
+        res = self.client.post('/today/save/', {
+            'date': self.today.isoformat(),
+            'account': self.bank.id,
+            'category': self.scat.id,
+            'amount': '6000.00',
+            'narrative': 'Monthly MMF save',
+        })
+        self.assertEqual(res.status_code, 302)
+        tx = Transaction.objects.get(user=self.user)
+        self.assertEqual(tx.kind, 'transfer')
+        self.assertEqual(tx.account_id, self.bank.id)
+        self.assertEqual(tx.to_account_id, self.mmf.id)
+        self.assertEqual(tx.spent_category_id, self.scat.id)
+        self.assertFalse(tx.is_savings_reversal)
+
+        self.bank.refresh_from_db()
+        self.mmf.refresh_from_db()
+        self.assertEqual(self.bank.balance, Decimal('44000.00'))
+        self.assertEqual(self.mmf.balance, Decimal('16000.00'))
+
+        summary = compute_summary(self.user, self.today.strftime('%Y-%m'))
+        self.assertEqual(summary['spent'], 6000.0)
+        self.assertEqual(summary['today_spent'], 6000.0)
+        self.assertEqual(summary['total_balance'], 60000.0)
+        bitem = next(b for b in summary['budget'] if b['category_id'] == self.bcat.id)
+        self.assertEqual(bitem['actual'], 6000.0)
+        self.assertEqual(bitem['remaining'], 4000.0)
+
+        # Budget view and Today view render cleanly with updated spend
+        res_budget = self.client.get('/budget/')
+        self.assertEqual(res_budget.status_code, 200)
+        self.assertEqual(res_budget.context['actual_spent_period'], Decimal('6000.00'))
+        res_today = self.client.get('/')
+        self.assertEqual(res_today.status_code, 200)
+        self.assertEqual(res_today.context['today_total'], Decimal('6000.00'))
+        self.assertContains(res_today, 'CIC MMF')
+
+    def test_transactions_add_and_same_period_reversal_transfer(self):
+        # Record savings contribution via transactions/add as expense -> auto-converts to transfer
+        self.client.post('/transactions/add/', {
+            'kind': 'expense',
+            'account': self.bank.id,
+            'category': self.scat.id,
+            'amount': '5000.00',
+            'transaction_date': self.today.isoformat(),
+            'description': 'Save to MMF',
+        })
+        deposit = Transaction.objects.get(user=self.user)
+        self.assertEqual(deposit.kind, 'transfer')
+        self.assertEqual(deposit.to_account_id, self.mmf.id)
+
+        # Reversal without category is rejected
+        self.client.post('/accounts/transfer/', {
+            'from_account': self.mmf.id,
+            'to_account': self.bank.id,
+            'amount': '1000.00',
+            'transaction_date': self.today.isoformat(),
+            'is_savings_reversal': 'on',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 1)
+
+        # Two same-period reversal transfers on the same day should succeed (not blocked by unique constraint)
+        self.client.post('/accounts/transfer/', {
+            'from_account': self.mmf.id,
+            'to_account': self.bank.id,
+            'spent_category': self.scat.id,
+            'amount': '1500.00',
+            'transaction_date': self.today.isoformat(),
+            'is_savings_reversal': 'on',
+            'narrative': 'Pull back part 1',
+        })
+        self.client.post('/transactions/add/', {
+            'kind': 'transfer',
+            'account': self.mmf.id,
+            'to_account': self.bank.id,
+            'budget_category': self.bcat.id,
+            'amount': '500.00',
+            'transaction_date': self.today.isoformat(),
+            'is_savings_reversal': 'on',
+            'description': 'Pull back part 2',
+        })
+        self.assertEqual(Transaction.objects.filter(user=self.user, is_savings_reversal=True).count(), 2)
+
+        # Plain withdrawal transfer (different period / no undo flag) must stay budget-neutral
+        self.client.post('/accounts/transfer/', {
+            'from_account': self.mmf.id,
+            'to_account': self.bank.id,
+            'amount': '1000.00',
+            'transaction_date': self.today.isoformat(),
+            'narrative': 'Old savings withdrawal',
+        })
+
+        self.bank.refresh_from_db()
+        self.mmf.refresh_from_db()
+        # 50000 - 5000 + 1500 + 500 + 1000 = 48000; MMF: 10000 + 5000 - 3000 = 12000
+        self.assertEqual(self.bank.balance, Decimal('48000.00'))
+        self.assertEqual(self.mmf.balance, Decimal('12000.00'))
+
+        # Budget spent = 5000 - 1500 - 500 = 3000 (the plain 1000 withdrawal does NOT affect budget or income)
+        summary = compute_summary(self.user, self.today.strftime('%Y-%m'))
+        self.assertEqual(summary['spent'], 3000.0)
+        self.assertEqual(summary['today_spent'], 3000.0)
+        self.assertEqual(summary['income'], 0.0)
+        bitem = next(b for b in summary['budget'] if b['category_id'] == self.bcat.id)
+        self.assertEqual(bitem['actual'], 3000.0)
+        self.assertEqual(bitem['remaining'], 7000.0)
+
+        res_budget = self.client.get('/budget/')
+        self.assertEqual(res_budget.context['actual_spent_period'], Decimal('3000.00'))
+        res_today = self.client.get('/')
+        self.assertEqual(res_today.context['today_total'], Decimal('3000.00'))
+        self.assertContains(res_today, 'Savings Undo')
+
+        # Transactions page renders badges cleanly
+        res_tx = self.client.get(f'/transactions/?date={self.today.isoformat()}')
+        self.assertEqual(res_tx.status_code, 200)
+        self.assertContains(res_tx, 'Undo budget spent')
+
+        # Weekly report also reflects net savings spend (3000)
+        report = compute_weekly_executive_summary(self.user, week_str=self.today.isoformat(), reference_date=self.today)
+        self.assertEqual(report['kpis']['week_spend'], 3000.0)

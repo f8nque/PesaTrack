@@ -36,7 +36,7 @@ def resolve_default_account(user):
 
 
 def compute_budget_category_actual(period_tx_qs, budget_category):
-    """Sum active expenses, linked debit adjustments, and linked fees for a BudgetCategory."""
+    """Sum active expenses, linked debit adjustments, savings transfers (minus reversals), and linked fees for a BudgetCategory."""
     if not budget_category:
         return Decimal('0')
     spent_ids = budget_category.spent_categories.values_list('id', flat=True)
@@ -50,13 +50,54 @@ def compute_budget_category_actual(period_tx_qs, budget_category):
             )
         )
         | models.Q(kind='adjustment', adjustment_type='debit', budget_category_id=budget_category.id)
+        | (
+            models.Q(kind='transfer', is_savings_reversal=False)
+            & (
+                models.Q(spent_category__is_savings=True, spent_category_id__in=spent_ids)
+                | models.Q(budget_category_id=budget_category.id)
+            )
+        )
+    ).aggregate(t=Sum('amount'))['t'] or Decimal('0')
+    reversal_total = period_tx_qs.filter(
+        kind='transfer',
+        is_savings_reversal=True,
+    ).filter(
+        models.Q(spent_category_id__in=spent_ids)
+        | models.Q(budget_category_id=budget_category.id)
     ).aggregate(t=Sum('amount'))['t'] or Decimal('0')
     fee_total = period_tx_qs.filter(
         kind__in=('expense', 'transfer'),
         fee__gt=0,
         fee_budget_category_id=budget_category.id,
     ).aggregate(t=Sum('fee'))['t'] or Decimal('0')
-    return amount_total + fee_total
+    return amount_total - reversal_total + fee_total
+
+
+def compute_period_budget_spend(period_tx_qs, include_debt=True):
+    """Compute budgeted spend: expenses + linked debit adjustments + savings transfers - savings reversals + linked fees."""
+    exp_qs = period_tx_qs.filter(kind='expense')
+    if not include_debt:
+        exp_qs = exp_qs.filter(debt__isnull=True)
+    exp_amt = exp_qs.aggregate(t=Sum('amount'))['t'] or Decimal('0')
+    adj_amt = (
+        period_tx_qs.filter(kind='adjustment', adjustment_type='debit', budget_category__isnull=False)
+        .aggregate(t=Sum('amount'))['t'] or Decimal('0')
+    )
+    savings_out_amt = (
+        period_tx_qs.filter(kind='transfer', is_savings_reversal=False)
+        .filter(models.Q(spent_category__is_savings=True) | models.Q(budget_category__isnull=False))
+        .aggregate(t=Sum('amount'))['t'] or Decimal('0')
+    )
+    savings_rev_amt = (
+        period_tx_qs.filter(kind='transfer', is_savings_reversal=True)
+        .filter(models.Q(spent_category__isnull=False) | models.Q(budget_category__isnull=False))
+        .aggregate(t=Sum('amount'))['t'] or Decimal('0')
+    )
+    fee_amt = (
+        period_tx_qs.filter(kind__in=('expense', 'transfer'), fee__gt=0, fee_budget_category__isnull=False)
+        .aggregate(t=Sum('fee'))['t'] or Decimal('0')
+    )
+    return exp_amt + adj_amt + savings_out_amt - savings_rev_amt + fee_amt
 
 
 def compute_summary(user, month_str=None):
@@ -69,12 +110,7 @@ def compute_summary(user, month_str=None):
     inm = tx_qs.filter(transaction_date__year=y, transaction_date__month=m)
     exp = inm.filter(kind='expense')
     income = f(inm.filter(kind='income'))
-    linked_adj_debit = f(inm.filter(kind='adjustment', adjustment_type='debit', budget_category__isnull=False))
-    linked_fees = float(
-        inm.filter(kind__in=('expense', 'transfer'), fee__gt=0, fee_budget_category__isnull=False)
-        .aggregate(t=Sum('fee'))['t'] or 0
-    )
-    spent = f(exp.filter(debt__isnull=True)) + linked_adj_debit + linked_fees
+    spent = float(compute_period_budget_spend(inm, include_debt=False))
     debt_paid = f(exp.filter(debt__isnull=False))
 
     if y == today.year and m == today.month:
@@ -126,9 +162,20 @@ def compute_summary(user, month_str=None):
 
     fees = float(inm.exclude(fee=0).aggregate(t=Sum('fee'))['t'] or 0)
     left = income - spent - debt_paid
-    today_exp_amt = f(tx_qs.filter(kind='expense', transaction_date=today))
+    today_qs = tx_qs.filter(transaction_date=today)
+    today_exp_amt = f(today_qs.filter(kind='expense'))
+    today_savings_out = f(
+        today_qs.filter(kind='transfer', is_savings_reversal=False).filter(
+            models.Q(spent_category__is_savings=True) | models.Q(budget_category__isnull=False)
+        )
+    )
+    today_savings_rev = f(
+        today_qs.filter(kind='transfer', is_savings_reversal=True).filter(
+            models.Q(spent_category__isnull=False) | models.Q(budget_category__isnull=False)
+        )
+    )
     today_fee_amt = float(
-        tx_qs.filter(kind__in=('expense', 'transfer'), fee__gt=0, transaction_date=today)
+        today_qs.filter(kind__in=('expense', 'transfer'), fee__gt=0)
         .aggregate(t=Sum('fee'))['t'] or 0
     )
 
@@ -148,7 +195,7 @@ def compute_summary(user, month_str=None):
         'planned': total_planned,
         'unallocated': allocated_amount - total_planned,
         'savings_rate': round(left / income * 100, 1) if income else 0,
-        'today_spent': today_exp_amt + today_fee_amt,
+        'today_spent': today_exp_amt + today_savings_out - today_savings_rev + today_fee_amt,
         'budget': budget_items,
         'budget_id': active_budget.id if active_budget else None,
         'budget_name': active_budget.name if active_budget else None,
