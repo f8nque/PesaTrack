@@ -3869,6 +3869,11 @@ def mpesa_batch_action(request):
             user=request.user, id__in=selected_ids
         ).exclude(status='posted').update(status='ignored')
         messages.info(request, f'Ignored {updated} M-Pesa message(s).')
+    elif action == 'delete_selected':
+        qs = MpesaMessage.objects.filter(user=request.user, id__in=selected_ids)
+        deleted_count = qs.count()
+        qs.delete()
+        messages.info(request, f'Cleared {deleted_count} M-Pesa message(s) from inbox.')
     else:
         messages.error(request, 'Unknown batch action.')
 

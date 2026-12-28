@@ -3169,3 +3169,25 @@ class MpesaSmsWorkflowTests(TestCase):
         res_inbox = self.client.get('/mpesa/')
         self.assertEqual(res_inbox.status_code, 200)
         self.assertContains(res_inbox, 'M-Pesa SMS Inbox')
+        self.assertContains(res_inbox, 'clearMpesaSelection()')
+        self.assertContains(res_inbox, 'value="delete_selected"')
+
+    def test_batch_delete_selected_clears_messages_without_posting(self):
+        from .models import MpesaMessage, Transaction
+        from .mpesa import ingest_mpesa_messages
+
+        msgs, _ = ingest_mpesa_messages(self.user, [
+            'UC11AA11AA Confirmed. Ksh250.00 paid to JAVA HOUSE. on 28/12/26 at 8:00 AM. Transaction cost, Ksh0.00.',
+            'UC22BB22BB Confirmed. Ksh350.00 paid to ARTCAFFE. on 28/12/26 at 9:00 AM. Transaction cost, Ksh0.00.',
+            'UC33CC33CC Confirmed. Ksh450.00 paid to NAIVAS. on 28/12/26 at 10:00 AM. Transaction cost, Ksh0.00.',
+        ], source_app='manual')
+        m1, m2, m3 = msgs
+
+        res = self.client.post('/mpesa/batch/', {
+            'action': 'delete_selected',
+            'selected_ids': [m1.id, m2.id],
+        })
+        self.assertEqual(res.status_code, 302)
+        self.assertFalse(MpesaMessage.objects.filter(id__in=[m1.id, m2.id]).exists())
+        self.assertTrue(MpesaMessage.objects.filter(id=m3.id).exists())
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)

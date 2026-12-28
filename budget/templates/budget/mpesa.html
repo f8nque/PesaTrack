@@ -234,6 +234,23 @@
         >
           Ignore Selected
         </button>
+        <button
+          type="submit"
+          name="action"
+          value="delete_selected"
+          onclick="return confirmMpesaDeleteSelected()"
+          class="rounded-full border border-red-500/40 bg-red-500/10 px-4 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 cursor-pointer hover:bg-red-500/20 transition-colors"
+        >
+          Delete Selected
+        </button>
+        <button
+          type="button"
+          id="mpesa-clear-selection-btn"
+          onclick="clearMpesaSelection()"
+          class="hidden rounded-full border border-slate-300 dark:border-[#26354a] bg-slate-100 dark:bg-white/5 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-slate-200 dark:hover:bg-white/10 transition-colors"
+        >
+          Clear Selection (<span id="mpesa-selected-count">0</span>)
+        </button>
       </div>
 
       <div class="flex items-center gap-2 text-xs">
@@ -254,7 +271,7 @@
           <thead>
             <tr class="border-b border-slate-200 dark:border-[#1e2a3b] bg-slate-50/70 dark:bg-[#0f1622]/60 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
               <th class="py-3 px-3 w-8">
-                <input type="checkbox" onclick="document.querySelectorAll('.mpesa-row-cb').forEach(cb => cb.checked = this.checked)" />
+                <input type="checkbox" id="mpesa-select-all" onclick="toggleAllMpesaSelection(this.checked)" />
               </th>
               <th class="py-3 px-3">Date &amp; Time</th>
               <th class="py-3 px-3">M-Pesa Details</th>
@@ -269,7 +286,7 @@
             {% for msg in mpesa_messages %}
               <tr class="hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
                 <td class="py-3 px-3 align-top">
-                  <input type="checkbox" name="selected_ids" value="{{ msg.id }}" class="mpesa-row-cb" />
+                  <input type="checkbox" name="selected_ids" value="{{ msg.id }}" class="mpesa-row-cb" onchange="updateMpesaSelectionUI()" />
                 </td>
                 <td class="py-3 px-3 align-top whitespace-nowrap">
                   <div class="font-medium text-slate-900 dark:text-slate-50">{{ msg.transaction_date|date:"Y-m-d" }}</div>
@@ -410,6 +427,39 @@
 </div>
 
 <script>
+  function updateMpesaSelectionUI() {
+    var checkboxes = document.querySelectorAll('.mpesa-row-cb');
+    var checkedCount = 0;
+    checkboxes.forEach(function (cb) {
+      if (cb.checked) checkedCount++;
+    });
+    var clearBtn = document.getElementById('mpesa-clear-selection-btn');
+    var countEl = document.getElementById('mpesa-selected-count');
+    var selectAll = document.getElementById('mpesa-select-all');
+    if (countEl) countEl.textContent = checkedCount;
+    if (clearBtn) clearBtn.classList.toggle('hidden', checkedCount === 0);
+    if (selectAll) {
+      selectAll.checked = checkboxes.length > 0 && checkedCount === checkboxes.length;
+      selectAll.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+    }
+  }
+  function toggleAllMpesaSelection(checked) {
+    document.querySelectorAll('.mpesa-row-cb').forEach(function (cb) {
+      cb.checked = checked;
+    });
+    updateMpesaSelectionUI();
+  }
+  function clearMpesaSelection() {
+    document.querySelectorAll('.mpesa-row-cb').forEach(function (cb) {
+      cb.checked = false;
+    });
+    updateMpesaSelectionUI();
+  }
+  function confirmMpesaDeleteSelected() {
+    var checkedCount = document.querySelectorAll('.mpesa-row-cb:checked').length;
+    if (checkedCount === 0) return true;
+    return confirm('Delete ' + checkedCount + ' selected M-Pesa message(s) from the inbox?');
+  }
   function submitMpesaSingle(actionUrl, msgId) {
     var form = document.getElementById('mpesa-single-form');
     var selectEl = document.getElementById('cat-select-' + msgId);
