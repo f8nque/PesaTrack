@@ -24,14 +24,21 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .excel import build_xlsx
 from .models import (
     Account, Budget, BudgetCategory, BudgetGroupCategory, BudgetItem,
-    Creditor, Debt, EmailConfig, ReportDeliveryLog, RevenueSource, SpentCategory,
+    Creditor, Debt, EmailConfig, MpesaCategorizerModel, MpesaIngestConfig,
+    MpesaMessage, ReportDeliveryLog, RevenueSource, SpentCategory,
     TelegramConfig, Transaction, WeeklyReportSnapshot, WhatsAppConfig,
     WhatsAppDeliveryLog, total,
+)
+from .mpesa import (
+    get_or_create_mpesa_config, ingest_mpesa_messages, post_mpesa_messages,
+    process_mpesa_messages, train_batch_mpesa_messages,
+    train_single_mpesa_message,
 )
 from .notifications import (
     build_report_links, build_report_url, build_telegram_share_url,
@@ -58,6 +65,7 @@ from .whatsapp import (
 
 NAV_TABS = [
     {'id': 'today', 'url_name': 'today', 'label': "Today's Spends"},
+    {'id': 'mpesa', 'url_name': 'mpesa_inbox', 'label': 'M-Pesa SMS'},
     {'id': 'transactions', 'url_name': 'transactions', 'label': 'Transactions'},
     {'id': 'revenue', 'url_name': 'revenue', 'label': 'Revenue & Inflow'},
     {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
@@ -3523,3 +3531,364 @@ def setup_categories_upload(request):
         f"{stats['spent_created']} spent category(ies) created."
     )
     return redirect('setup')
+
+
+# ---------------------------------------------------------------------------
+# M-Pesa SMS Ingestion, Online ML Categorizer & Posting
+# ---------------------------------------------------------------------------
+
+def _extract_bearer_or_api_key(request):
+    auth_header = (request.META.get('HTTP_AUTHORIZATION') or '').strip()
+    if auth_header.lower().startswith('bearer '):
+        return auth_header[7:].strip()
+    return (request.META.get('HTTP_X_API_KEY') or '').strip()
+
+
+@csrf_exempt
+@require_POST
+def api_mpesa_ingest(request):
+    """Token-authenticated endpoint for the Android app to push single or batch M-Pesa SMS messages."""
+    token = _extract_bearer_or_api_key(request)
+    if not token:
+        return JsonResponse({'ok': False, 'error': 'Missing API token.'}, status=401)
+
+    config = MpesaIngestConfig.objects.select_related('user').filter(
+        api_token=token, is_active=True
+    ).first()
+    if not config:
+        return JsonResponse({'ok': False, 'error': 'Invalid or inactive API token.'}, status=401)
+
+    try:
+        payload = json.loads(request.body.decode('utf-8') or '{}')
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return JsonResponse({'ok': False, 'error': 'Invalid JSON payload.'}, status=400)
+
+    raw_list = []
+    if isinstance(payload, list):
+        raw_list = payload
+    elif isinstance(payload, dict):
+        if isinstance(payload.get('messages'), list):
+            raw_list = payload['messages']
+        elif payload.get('message') or payload.get('body') or payload.get('raw_message'):
+            raw_list = [payload]
+    else:
+        return JsonResponse({'ok': False, 'error': 'Expected JSON object or list.'}, status=400)
+
+    if not raw_list:
+        return JsonResponse({'ok': False, 'error': 'No messages provided.'}, status=400)
+
+    source_app = str(payload.get('source_app') if isinstance(payload, dict) else 'android') or 'android'
+    created, skipped = ingest_mpesa_messages(config.user, raw_list, source_app=source_app)
+    return JsonResponse({
+        'ok': True,
+        'received': len(created),
+        'skipped_duplicates': skipped,
+        'messages': [
+            {
+                'id': m.id,
+                'mpesa_code': m.mpesa_code,
+                'tx_type': m.tx_type,
+                'amount': str(m.amount),
+                'tx_cost': str(m.tx_cost),
+                'entity': m.entity,
+                'transaction_date': m.transaction_date.isoformat(),
+                'payment_time': m.payment_time.strftime('%H:%M') if m.payment_time else None,
+            }
+            for m in created
+        ],
+    }, status=201)
+
+
+@login_required
+def mpesa_inbox_view(request):
+    config = get_or_create_mpesa_config(request.user)
+    status_filter = (request.GET.get('status') or 'all').strip().lower()
+    if status_filter not in ('all', 'pending', 'processed', 'posted', 'ignored'):
+        status_filter = 'all'
+
+    active_mode = (request.GET.get('mode') or config.default_category_mode or 'spent').strip().lower()
+    if active_mode not in ('spent', 'budget'):
+        active_mode = 'spent'
+
+    all_qs = MpesaMessage.objects.filter(user=request.user)
+    counts = {
+        'all': all_qs.count(),
+        'pending': all_qs.filter(status='pending').count(),
+        'processed': all_qs.filter(status='processed').count(),
+        'posted': all_qs.filter(status='posted').count(),
+        'ignored': all_qs.filter(status='ignored').count(),
+    }
+
+    msgs_qs = all_qs.select_related(
+        'predicted_spent_category', 'predicted_budget_category',
+        'selected_spent_category', 'selected_budget_category',
+        'posted_transaction',
+    )
+    if status_filter != 'all':
+        msgs_qs = msgs_qs.filter(status=status_filter)
+
+    spent_categories = list(
+        SpentCategory.objects.filter(user=request.user, is_active=True)
+        .select_related('budget_category__grouping')
+        .order_by('name')
+    )
+    budget_categories = list(
+        BudgetCategory.objects.filter(user=request.user, is_active=True)
+        .select_related('grouping')
+        .order_by('grouping__priority', 'name')
+    )
+    accounts = list(
+        Account.objects.filter(user=request.user, is_archived=False)
+        .exclude(kind__in=('debtors', 'creditors'))
+        .order_by('-is_default', 'name')
+    )
+
+    spent_model = MpesaCategorizerModel.objects.filter(user=request.user, category_mode='spent').first()
+    budget_model = MpesaCategorizerModel.objects.filter(user=request.user, category_mode='budget').first()
+    ingest_url = request.build_absolute_uri(reverse('api_mpesa_ingest'))
+
+    ctx = _base_context('mpesa')
+    ctx.update({
+        'config': config,
+        'ingest_url': ingest_url,
+        'status_filter': status_filter,
+        'active_mode': active_mode,
+        'counts': counts,
+        'mpesa_messages': list(msgs_qs[:150]),
+        'spent_categories': spent_categories,
+        'budget_categories': budget_categories,
+        'accounts': accounts,
+        'spent_trained_count': spent_model.trained_examples_count if spent_model else 0,
+        'budget_trained_count': budget_model.trained_examples_count if budget_model else 0,
+    })
+    return render(request, 'budget/mpesa.html', ctx)
+
+
+@login_required
+@require_POST
+def mpesa_config_save(request):
+    config = get_or_create_mpesa_config(request.user)
+    mode = request.POST.get('default_category_mode', 'spent')
+    config.default_category_mode = mode if mode in ('spent', 'budget') else 'spent'
+    config.is_active = request.POST.get('is_active') == 'on'
+
+    acct_id = (request.POST.get('default_account') or '').strip()
+    config.default_account = (
+        get_object_or_404(Account, pk=int(acct_id), user=request.user)
+        if acct_id.isdigit() else None
+    )
+    fee_bcat_id = (request.POST.get('default_fee_budget_category') or '').strip()
+    config.default_fee_budget_category = (
+        get_object_or_404(BudgetCategory, pk=int(fee_bcat_id), user=request.user)
+        if fee_bcat_id.isdigit() else None
+    )
+    config.save()
+    messages.success(request, 'M-Pesa ingestion settings saved.')
+    return redirect('mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_token_rotate(request):
+    config = get_or_create_mpesa_config(request.user)
+    config.rotate_token()
+    messages.success(request, 'New M-Pesa API token generated. Update your Android app with the new token.')
+    return redirect('mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_manual_ingest(request):
+    raw_text = (request.POST.get('raw_messages') or '').strip()
+    if not raw_text:
+        messages.error(request, 'Paste at least one M-Pesa SMS message.')
+        return redirect('mpesa_inbox')
+
+    # Support pasting multiple SMS messages separated by blank lines or one per line
+    chunks = [c.strip() for c in re_split_sms(raw_text) if c.strip()]
+    created, skipped = ingest_mpesa_messages(request.user, chunks, source_app='manual')
+    if created:
+        messages.success(
+            request,
+            f'Stored {len(created)} M-Pesa message(s)' + (f' ({skipped} duplicate(s) skipped).' if skipped else '.')
+        )
+    else:
+        messages.info(request, f'No new messages stored ({skipped} duplicate(s) skipped).')
+    return redirect('mpesa_inbox')
+
+
+def re_split_sms(raw_text: str):
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    return lines if len(lines) > 1 else [raw_text]
+
+
+@login_required
+@require_POST
+def mpesa_process(request):
+    category_mode = request.POST.get('category_mode', 'spent')
+    if category_mode not in ('spent', 'budget'):
+        category_mode = 'spent'
+
+    config = get_or_create_mpesa_config(request.user)
+    config.default_category_mode = category_mode
+    config.save(update_fields=['default_category_mode', 'updated_at'])
+
+    count = process_mpesa_messages(request.user, category_mode=category_mode)
+    label = 'Spent Category' if category_mode == 'spent' else 'Budget Category'
+    if count:
+        messages.success(request, f'Processed {count} M-Pesa message(s) using {label} predictor.')
+    else:
+        messages.info(request, 'No pending or processed messages to categorize.')
+    return redirect(f"{reverse('mpesa_inbox')}?mode={category_mode}")
+
+
+@login_required
+@require_POST
+def mpesa_train_single(request, pk):
+    msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    category_mode = request.POST.get('category_mode', msg.category_mode or 'spent')
+    if category_mode not in ('spent', 'budget'):
+        category_mode = 'spent'
+
+    cat_id_raw = (request.POST.get('category_id') or '').strip()
+    if not cat_id_raw.isdigit():
+        messages.error(request, 'Select a category before training.')
+        return _safe_redirect(request, 'mpesa_inbox')
+
+    cat_id = int(cat_id_raw)
+    if category_mode == 'spent':
+        cat = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+    else:
+        cat = get_object_or_404(BudgetCategory, pk=cat_id, user=request.user)
+
+    train_single_mpesa_message(request.user, msg, cat.id, category_mode)
+    messages.success(request, f'Online model trained on single example: "{msg.entity}" → "{cat.name}".')
+    return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_post_single(request, pk):
+    msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    category_mode = request.POST.get('category_mode', msg.category_mode or 'spent')
+    cat_id_raw = (request.POST.get('category_id') or '').strip()
+
+    # If user picked a category in the row right before clicking Post, save & train it too
+    if cat_id_raw.isdigit() and msg.tx_type != 'Money Received':
+        cat_id = int(cat_id_raw)
+        if category_mode == 'spent':
+            cat = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+        else:
+            cat = get_object_or_404(BudgetCategory, pk=cat_id, user=request.user)
+        current_sel = msg.selected_spent_category_id if category_mode == 'spent' else msg.selected_budget_category_id
+        if current_sel != cat.id:
+            train_single_mpesa_message(request.user, msg, cat.id, category_mode)
+            msg.refresh_from_db()
+
+    acct_id = (request.POST.get('account_id') or '').strip()
+    account = get_object_or_404(Account, pk=int(acct_id), user=request.user) if acct_id.isdigit() else None
+
+    result = post_mpesa_messages(request.user, [msg], account=account)
+    if result['posted'] or result['merged']:
+        action_word = 'merged into existing transaction' if result['merged'] else 'posted to PesaTrack'
+        messages.success(request, f'M-Pesa message {msg.mpesa_code or msg.id} {action_word}.')
+    else:
+        messages.error(request, 'Select a category before posting to PesaTrack.')
+    return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_batch_action(request):
+    action = request.POST.get('action', '')
+    selected_ids = [int(i) for i in request.POST.getlist('selected_ids') if str(i).isdigit()]
+    category_mode = request.POST.get('category_mode', 'spent')
+    if category_mode not in ('spent', 'budget'):
+        category_mode = 'spent'
+
+    if not selected_ids:
+        messages.error(request, 'Select at least one M-Pesa message.')
+        return _safe_redirect(request, 'mpesa_inbox')
+
+    msgs = list(MpesaMessage.objects.filter(user=request.user, id__in=selected_ids))
+
+    if action == 'train_batch':
+        pairs = []
+        for msg in msgs:
+            raw_cat = (request.POST.get(f'cat_{msg.id}') or '').strip()
+            if raw_cat.isdigit():
+                cat_id = int(raw_cat)
+            elif category_mode == 'spent' and msg.selected_spent_category_id:
+                cat_id = msg.selected_spent_category_id
+            elif category_mode == 'budget' and msg.selected_budget_category_id:
+                cat_id = msg.selected_budget_category_id
+            else:
+                continue
+            if category_mode == 'spent':
+                cat = get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+            else:
+                cat = get_object_or_404(BudgetCategory, pk=cat_id, user=request.user)
+            pairs.append((msg, cat.id))
+
+        trained = train_batch_mpesa_messages(request.user, pairs, category_mode)
+        if trained:
+            messages.success(request, f'Online batch training completed on {trained} example(s).')
+        else:
+            messages.error(request, 'No messages had a valid category selected for batch training.')
+    elif action == 'post_selected':
+        # Apply any inline category edits before posting
+        for msg in msgs:
+            raw_cat = (request.POST.get(f'cat_{msg.id}') or '').strip()
+            if raw_cat.isdigit() and msg.tx_type != 'Money Received':
+                cat_id = int(raw_cat)
+                if category_mode == 'spent':
+                    get_object_or_404(SpentCategory, pk=cat_id, user=request.user)
+                    if msg.selected_spent_category_id != cat_id:
+                        msg.category_mode = 'spent'
+                        msg.selected_spent_category_id = cat_id
+                        msg.selected_budget_category_id = None
+                        msg.save(update_fields=['category_mode', 'selected_spent_category', 'selected_budget_category'])
+                else:
+                    get_object_or_404(BudgetCategory, pk=cat_id, user=request.user)
+                    if msg.selected_budget_category_id != cat_id:
+                        msg.category_mode = 'budget'
+                        msg.selected_budget_category_id = cat_id
+                        msg.selected_spent_category_id = None
+                        msg.save(update_fields=['category_mode', 'selected_spent_category', 'selected_budget_category'])
+
+        acct_id = (request.POST.get('account_id') or '').strip()
+        account = get_object_or_404(Account, pk=int(acct_id), user=request.user) if acct_id.isdigit() else None
+        res = post_mpesa_messages(request.user, msgs, account=account)
+        messages.success(
+            request,
+            f"Posted {res['posted']} new, merged {res['merged']} same-day transaction(s)"
+            + (f", skipped {res['skipped']}." if res['skipped'] else '.')
+        )
+    elif action == 'ignore_selected':
+        updated = MpesaMessage.objects.filter(
+            user=request.user, id__in=selected_ids
+        ).exclude(status='posted').update(status='ignored')
+        messages.info(request, f'Ignored {updated} M-Pesa message(s).')
+    else:
+        messages.error(request, 'Unknown batch action.')
+
+    return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_ignore(request, pk):
+    msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    if msg.status != 'posted':
+        msg.status = 'ignored' if msg.status != 'ignored' else 'pending'
+        msg.save(update_fields=['status'])
+    return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_delete(request, pk):
+    msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    msg.delete()
+    messages.info(request, 'M-Pesa message deleted.')
+    return _safe_redirect(request, 'mpesa_inbox')

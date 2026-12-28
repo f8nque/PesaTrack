@@ -2984,3 +2984,188 @@ class SavingsAccountAndReversalTests(TestCase):
         # Weekly report also reflects net savings spend (3000)
         report = compute_weekly_executive_summary(self.user, week_str=self.today.isoformat(), reference_date=self.today)
         self.assertEqual(report['kpis']['week_spend'], 3000.0)
+
+
+class MpesaSmsWorkflowTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='mpesa_user', password='pw')
+        self.client.login(username='mpesa_user', password='pw')
+        self.mpesa_acct = Account.objects.create(
+            user=self.user, name='M-Pesa', kind='mpesa', opening_balance=Decimal('20000.00'), is_default=True
+        )
+        self.grp = BudgetGroupCategory.objects.create(user=self.user, name='UPKEEP', priority=1)
+        self.bcat_food = BudgetCategory.objects.create(
+            user=self.user, grouping=self.grp, name='FOOD & SHOPPING', category_type='needs'
+        )
+        self.bcat_elec = BudgetCategory.objects.create(
+            user=self.user, grouping=self.grp, name='ELECTRICITY', category_type='needs'
+        )
+        self.bcat_fees = BudgetCategory.objects.create(
+            user=self.user, grouping=self.grp, name='TRANSACTION FEES', category_type='wants'
+        )
+        self.scat_groceries = SpentCategory.objects.create(
+            user=self.user, budget_category=self.bcat_food, name='Supermarket'
+        )
+        self.scat_kplc = SpentCategory.objects.create(
+            user=self.user, budget_category=self.bcat_elec, name='KPLC Tokens'
+        )
+
+    def test_parse_mpesa_sms_extracts_fields_date_and_payment_time(self):
+        from datetime import time as dt_time
+        from .mpesa import parse_mpesa_sms
+
+        sms1 = (
+            "UA12BC34DE Confirmed. Ksh550.00 paid to NAIVAS SUPERMARKET. "
+            "on 28/12/26 at 12:34 PM.New M-PESA balance is Ksh4,450.00. Transaction cost, Ksh0.00."
+        )
+        p1 = parse_mpesa_sms(sms1)
+        self.assertEqual(p1['mpesa_code'], 'UA12BC34DE')
+        self.assertEqual(p1['tx_type'], 'Lipa na M-Pesa')
+        self.assertEqual(p1['amount'], Decimal('550.00'))
+        self.assertEqual(p1['tx_cost'], Decimal('0.00'))
+        self.assertEqual(p1['entity'], 'NAIVAS SUPERMARKET')
+        self.assertEqual(p1['transaction_date'], date(2026, 12, 28))
+        self.assertEqual(p1['payment_time'], dt_time(12, 34))
+
+        sms2 = (
+            "UA12BC34DF Confirmed. Ksh1,500.00 sent to KPLC PREPAID for account 14223344556 "
+            "on 28/12/26 at 9:05 AM. New M-PESA balance is Ksh2,950.00. Transaction cost, Ksh23.00."
+        )
+        p2 = parse_mpesa_sms(sms2)
+        self.assertEqual(p2['tx_type'], 'Paybill')
+        self.assertEqual(p2['amount'], Decimal('1500.00'))
+        self.assertEqual(p2['tx_cost'], Decimal('23.00'))
+        self.assertEqual(p2['entity'], 'KPLC PREPAID')
+        self.assertEqual(p2['paybill_account'], '14223344556')
+        self.assertEqual(p2['payment_time'], dt_time(9, 5))
+
+    def test_api_ingest_token_auth_batch_and_deduplication(self):
+        from .models import MpesaMessage
+        from .mpesa import get_or_create_mpesa_config
+
+        config = get_or_create_mpesa_config(self.user)
+        payload = {
+            'source_app': 'my_android_app',
+            'messages': [
+                {'message': 'UA12BC34DE Confirmed. Ksh500.00 paid to NAIVAS. on 28/12/26 at 12:34 PM. Transaction cost, Ksh0.00.'},
+                {'message': 'UA12BC34DF Confirmed. Ksh1,200.00 sent to KPLC for account 12345 on 28/12/26 at 2:10 PM. Transaction cost, Ksh23.00.'},
+            ],
+        }
+        # Reject missing/bad token
+        unauth = self.client.post('/api/mpesa/ingest/', data='{}', content_type='application/json')
+        self.assertEqual(unauth.status_code, 401)
+
+        # Accept valid Bearer token
+        res = self.client.post(
+            '/api/mpesa/ingest/',
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {config.api_token}',
+        )
+        self.assertEqual(res.status_code, 201)
+        data = res.json()
+        self.assertEqual(data['received'], 2)
+        self.assertEqual(data['skipped_duplicates'], 0)
+        self.assertEqual(MpesaMessage.objects.filter(user=self.user).count(), 2)
+
+        # Re-sending same M-Pesa codes deduplicates
+        res_dup = self.client.post(
+            '/api/mpesa/ingest/',
+            data=json.dumps(payload),
+            content_type='application/json',
+            HTTP_X_API_KEY=config.api_token,
+        )
+        self.assertEqual(res_dup.status_code, 201)
+        self.assertEqual(res_dup.json()['received'], 0)
+        self.assertEqual(res_dup.json()['skipped_duplicates'], 2)
+
+    def test_online_training_both_modes_and_post_updates_pesatrack(self):
+        from .models import MpesaCategorizerModel, MpesaMessage
+        from .mpesa import ingest_mpesa_messages
+
+        msgs, _ = ingest_mpesa_messages(self.user, [
+            'UA12BC34AA Confirmed. Ksh400.00 paid to NAIVAS. on 28/12/26 at 10:15 AM. Transaction cost, Ksh0.00.',
+            'UA12BC34AB Confirmed. Ksh600.00 paid to CARREFOUR. on 28/12/26 at 4:45 PM. Transaction cost, Ksh0.00.',
+            'UA12BC34AC Confirmed. Ksh1,000.00 sent to KPLC for account 998877 on 28/12/26 at 6:00 PM. Transaction cost, Ksh23.00.',
+        ])
+        m1, m2, m3 = msgs
+
+        # 1. Process in Spent Category mode
+        res_proc = self.client.post('/mpesa/process/', {'category_mode': 'spent'})
+        self.assertEqual(res_proc.status_code, 302)
+        m1.refresh_from_db()
+        self.assertEqual(m1.status, 'processed')
+
+        # 2. Online single-example training on m1 -> Supermarket
+        res_train1 = self.client.post(f'/mpesa/{m1.id}/train/', {
+            'category_mode': 'spent',
+            'category_id': self.scat_groceries.id,
+        })
+        self.assertEqual(res_train1.status_code, 302)
+        spent_model = MpesaCategorizerModel.objects.get(user=self.user, category_mode='spent')
+        self.assertEqual(spent_model.trained_examples_count, 1)
+
+        # Ingesting another NAIVAS SMS should now immediately predict Supermarket from memory/ML
+        msgs2, _ = ingest_mpesa_messages(self.user, [
+            'UA12BC34AD Confirmed. Ksh300.00 paid to NAIVAS. on 29/12/26 at 11:00 AM. Transaction cost, Ksh0.00.',
+        ])
+        m4 = msgs2[0]
+        self.client.post('/mpesa/process/', {'category_mode': 'spent'})
+        m4.refresh_from_db()
+        self.assertEqual(m4.predicted_spent_category_id, self.scat_groceries.id)
+        self.assertEqual(m4.prediction_source, 'memory')
+
+        # 3. Online batch training in Budget Category mode on m2 & m3
+        res_batch = self.client.post('/mpesa/batch/', {
+            'action': 'train_batch',
+            'category_mode': 'budget',
+            'selected_ids': [m2.id, m3.id],
+            f'cat_{m2.id}': self.bcat_food.id,
+            f'cat_{m3.id}': self.bcat_elec.id,
+        })
+        self.assertEqual(res_batch.status_code, 302)
+        budget_model = MpesaCategorizerModel.objects.get(user=self.user, category_mode='budget')
+        self.assertEqual(budget_model.trained_examples_count, 2)
+
+        # 4. Post m1 (Spent mode) and m2 (same day, Spent mode -> let's test same-day Spent merge!)
+        self.client.post(f'/mpesa/{m2.id}/train/', {
+            'category_mode': 'spent',
+            'category_id': self.scat_groceries.id,
+        })
+        res_post = self.client.post('/mpesa/batch/', {
+            'action': 'post_selected',
+            'category_mode': 'spent',
+            'selected_ids': [m1.id, m2.id],
+            'account_id': self.mpesa_acct.id,
+        })
+        self.assertEqual(res_post.status_code, 302)
+        m1.refresh_from_db()
+        m2.refresh_from_db()
+        self.assertEqual(m1.status, 'posted')
+        self.assertEqual(m2.status, 'posted')
+        # Both same-day, same-category, same-account messages merged into one Transaction (400 + 600 = 1000)
+        self.assertEqual(m1.posted_transaction_id, m2.posted_transaction_id)
+        self.assertEqual(m1.posted_transaction.amount, Decimal('1000.00'))
+        self.assertIsNotNone(m1.posted_transaction.transaction_time)
+
+        # 5. Post m3 in Budget mode (tracks fee + budget_category)
+        self.client.post(f'/mpesa/{m3.id}/train/', {
+            'category_mode': 'budget',
+            'category_id': self.bcat_elec.id,
+        })
+        res_post3 = self.client.post(f'/mpesa/{m3.id}/post/', {
+            'category_mode': 'budget',
+            'category_id': self.bcat_elec.id,
+            'account_id': self.mpesa_acct.id,
+        })
+        self.assertEqual(res_post3.status_code, 302)
+        m3.refresh_from_db()
+        self.assertEqual(m3.status, 'posted')
+        self.assertEqual(m3.posted_transaction.budget_category_id, self.bcat_elec.id)
+        self.assertEqual(m3.posted_transaction.fee, Decimal('23.00'))
+        self.assertEqual(m3.posted_transaction.fee_budget_category_id, self.bcat_fees.id)
+
+        # Verify inbox page renders cleanly
+        res_inbox = self.client.get('/mpesa/')
+        self.assertEqual(res_inbox.status_code, 200)
+        self.assertContains(res_inbox, 'M-Pesa SMS Inbox')

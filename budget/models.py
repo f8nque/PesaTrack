@@ -1,4 +1,5 @@
 import datetime
+import secrets
 import uuid
 from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
@@ -368,6 +369,10 @@ class Transaction(models.Model):
     )
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     transaction_date = models.DateField(default=timezone.localdate)
+    transaction_time = models.TimeField(
+        null=True, blank=True,
+        help_text="Optional payment time (e.g. extracted from M-Pesa SMS)"
+    )
     description = models.CharField(max_length=200, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(default=timezone.now)
@@ -612,3 +617,128 @@ class ReportDeliveryLog(models.Model):
 
     def __str__(self):
         return f"ReportDeliveryLog({self.channel}, {self.week_slug}, {self.provider}, {self.status})"
+
+
+def _default_mpesa_token():
+    return secrets.token_urlsafe(32)
+
+
+class MpesaIngestConfig(models.Model):
+    """Per-user API token & defaults for Android M-Pesa SMS ingestion."""
+    CATEGORY_MODES = [
+        ('spent', 'Spent Category'),
+        ('budget', 'Budget Category'),
+    ]
+
+    user = models.OneToOneField(U, on_delete=models.CASCADE, related_name='mpesa_config')
+    api_token = models.CharField(max_length=128, unique=True, default=_default_mpesa_token)
+    is_active = models.BooleanField(default=True)
+    default_account = models.ForeignKey(
+        Account, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_default_configs',
+        help_text="Default PesaTrack account (typically M-Pesa) for posted SMS transactions"
+    )
+    default_fee_budget_category = models.ForeignKey(
+        BudgetCategory, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_fee_configs',
+        help_text="Optional budget category for M-Pesa transaction costs/tariffs"
+    )
+    default_category_mode = models.CharField(
+        max_length=10, choices=CATEGORY_MODES, default='spent',
+        help_text="Whether M-Pesa categorizer predicts Spent Category or Budget Category"
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def rotate_token(self):
+        self.api_token = _default_mpesa_token()
+        self.save(update_fields=['api_token', 'updated_at'])
+        return self.api_token
+
+    def __str__(self):
+        return f"MpesaIngestConfig({self.user}, mode={self.default_category_mode})"
+
+
+class MpesaCategorizerModel(models.Model):
+    """Persisted online ML model & entity memory per user and category mode."""
+    CATEGORY_MODES = [
+        ('spent', 'Spent Category'),
+        ('budget', 'Budget Category'),
+    ]
+
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='mpesa_models')
+    category_mode = models.CharField(max_length=10, choices=CATEGORY_MODES, default='spent')
+    entity_memory = models.JSONField(default=dict, blank=True)
+    model_state = models.JSONField(default=dict, blank=True)
+    trained_examples_count = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('user', 'category_mode')
+
+    def __str__(self):
+        return f"MpesaCategorizerModel({self.user}, {self.category_mode}, n={self.trained_examples_count})"
+
+
+class MpesaMessage(models.Model):
+    """Stored M-Pesa SMS message received from Android app, ready for ML processing and posting."""
+    STATUSES = [
+        ('pending', 'Pending'),
+        ('processed', 'Processed'),
+        ('posted', 'Posted'),
+        ('ignored', 'Ignored'),
+    ]
+    CATEGORY_MODES = [
+        ('spent', 'Spent Category'),
+        ('budget', 'Budget Category'),
+    ]
+
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='mpesa_messages')
+    raw_message = models.TextField()
+    mpesa_code = models.CharField(max_length=32, blank=True, default='', db_index=True)
+    tx_type = models.CharField(max_length=40, blank=True, default='Other')
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    tx_cost = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    entity = models.CharField(max_length=160, blank=True, default='UNKNOWN')
+    paybill_account = models.CharField(max_length=80, blank=True, default='')
+    transaction_date = models.DateField(default=timezone.localdate)
+    payment_time = models.TimeField(null=True, blank=True)
+
+    status = models.CharField(max_length=16, choices=STATUSES, default='pending', db_index=True)
+    category_mode = models.CharField(max_length=10, choices=CATEGORY_MODES, default='spent')
+    predicted_spent_category = models.ForeignKey(
+        SpentCategory, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_predicted_messages'
+    )
+    predicted_budget_category = models.ForeignKey(
+        BudgetCategory, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_predicted_messages'
+    )
+    selected_spent_category = models.ForeignKey(
+        SpentCategory, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_selected_messages'
+    )
+    selected_budget_category = models.ForeignKey(
+        BudgetCategory, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_selected_messages'
+    )
+    prediction_confidence = models.FloatField(default=0.0)
+    prediction_source = models.CharField(max_length=20, blank=True, default='none')
+    suggestions_json = models.JSONField(default=list, blank=True)
+    was_corrected = models.BooleanField(default=False)
+    trained_at = models.DateTimeField(null=True, blank=True)
+
+    posted_transaction = models.ForeignKey(
+        Transaction, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='mpesa_source_messages'
+    )
+    source_app = models.CharField(max_length=60, blank=True, default='android')
+    received_at = models.DateTimeField(default=timezone.now)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ('-transaction_date', '-payment_time', '-id')
+
+    def __str__(self):
+        return f"MpesaMessage({self.mpesa_code or self.id}, {self.amount}, {self.status})"

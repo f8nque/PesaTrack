@@ -97,4 +97,17 @@ urlpatterns = [
     path('setup/telegram/', views.setup_telegram_view, name='setup_telegram'),
     path('setup/telegram/save/', views.setup_telegram_save, name='setup_telegram_save'),
     path('setup/telegram/test/', views.setup_telegram_test, name='setup_telegram_test'),
+
+    # M-Pesa SMS Ingestion, Online Categorizer & Posting
+    path('api/mpesa/ingest/', views.api_mpesa_ingest, name='api_mpesa_ingest'),
+    path('mpesa/', views.mpesa_inbox_view, name='mpesa_inbox'),
+    path('mpesa/config/save/', views.mpesa_config_save, name='mpesa_config_save'),
+    path('mpesa/config/rotate-token/', views.mpesa_token_rotate, name='mpesa_token_rotate'),
+    path('mpesa/ingest/manual/', views.mpesa_manual_ingest, name='mpesa_manual_ingest'),
+    path('mpesa/process/', views.mpesa_process, name='mpesa_process'),
+    path('mpesa/batch/', views.mpesa_batch_action, name='mpesa_batch_action'),
+    path('mpesa/<int:pk>/train/', views.mpesa_train_single, name='mpesa_train_single'),
+    path('mpesa/<int:pk>/post/', views.mpesa_post_single, name='mpesa_post_single'),
+    path('mpesa/<int:pk>/ignore/', views.mpesa_ignore, name='mpesa_ignore'),
+    path('mpesa/<int:pk>/delete/', views.mpesa_delete, name='mpesa_delete'),
 ]

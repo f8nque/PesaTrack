@@ -1,0 +1,427 @@
+{% extends "budget/base.html" %}
+{% load budget_extras %}
+
+{% block title %}M-Pesa SMS — Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- Header -->
+  <header class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div>
+      <h1 class="m-0 mb-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">M-Pesa SMS Inbox</h1>
+      <p class="m-0 text-sm text-slate-600 dark:text-slate-400">
+        Receive M-Pesa messages from your Android app, process with online ML (Spent or Budget Category), train on corrections, and post to PesaTrack.
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onclick="document.getElementById('mpesa-api-panel').classList.toggle('hidden')"
+        class="rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-orange-500 cursor-pointer transition-colors"
+      >
+        Android API &amp; Settings
+      </button>
+      <button
+        type="button"
+        onclick="document.getElementById('mpesa-manual-panel').classList.toggle('hidden')"
+        class="rounded-full border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-orange-500 cursor-pointer transition-colors"
+      >
+        + Paste SMS
+      </button>
+    </div>
+  </header>
+
+  <!-- Summary Cards -->
+  <section class="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Pending</div>
+      <div class="mt-1 text-2xl font-bold text-amber-600 dark:text-amber-400">{{ counts.pending }}</div>
+    </div>
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Processed</div>
+      <div class="mt-1 text-2xl font-bold text-sky-600 dark:text-sky-400">{{ counts.processed }}</div>
+    </div>
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Posted</div>
+      <div class="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">{{ counts.posted }}</div>
+    </div>
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Spent Model Samples</div>
+      <div class="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-50">{{ spent_trained_count }}</div>
+    </div>
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm col-span-2 lg:col-span-1">
+      <div class="text-xs font-medium text-slate-500 dark:text-slate-400">Budget Model Samples</div>
+      <div class="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-50">{{ budget_trained_count }}</div>
+    </div>
+  </section>
+
+  <!-- Android API & Settings Panel -->
+  <section id="mpesa-api-panel" class="hidden rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-5 shadow-sm space-y-5">
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="space-y-3">
+        <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Android App Ingestion Endpoint</h2>
+        <p class="m-0 text-xs text-slate-600 dark:text-slate-400">
+          Send single or batched M-Pesa SMS messages from your Android app using HTTP POST with your Bearer token.
+        </p>
+
+        <div class="space-y-2 text-xs">
+          <div>
+            <span class="font-semibold text-slate-700 dark:text-slate-300">POST Endpoint:</span>
+            <div class="mt-1 flex items-center gap-2">
+              <code class="flex-1 rounded-lg bg-slate-100 dark:bg-[#0b111a] px-3 py-2 text-slate-800 dark:text-slate-200 break-all">{{ ingest_url }}</code>
+            </div>
+          </div>
+          <div>
+            <span class="font-semibold text-slate-700 dark:text-slate-300">API Token (Authorization: Bearer &lt;token&gt;):</span>
+            <div class="mt-1 flex items-center gap-2">
+              <code id="mpesa-api-token" class="flex-1 rounded-lg bg-slate-100 dark:bg-[#0b111a] px-3 py-2 text-slate-800 dark:text-slate-200 break-all">{{ config.api_token }}</code>
+              <button
+                type="button"
+                onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('mpesa-api-token').textContent.trim())"
+                class="rounded-lg border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >Copy</button>
+              <form method="post" action="{% url 'mpesa_token_rotate' %}" class="m-0">
+                {% csrf_token %}
+                <button
+                  type="submit"
+                  class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                >Regenerate</button>
+              </form>
+            </div>
+          </div>
+          <div>
+            <span class="font-semibold text-slate-700 dark:text-slate-300">JSON Payload Example:</span>
+            <pre class="mt-1 rounded-lg bg-slate-100 dark:bg-[#0b111a] p-3 text-[0.72rem] text-slate-800 dark:text-slate-200 overflow-x-auto m-0">{
+  "source_app": "android_sms_forwarder",
+  "messages": [
+    {"message": "UA12BC34DE Confirmed. Ksh500.00 paid to NAIVAS. on 28/12/26 at 12:34 PM. Transaction cost, Ksh0.00."}
+  ]
+}</pre>
+          </div>
+        </div>
+      </div>
+
+      <form method="post" action="{% url 'mpesa_config_save' %}" class="space-y-3 m-0">
+        {% csrf_token %}
+        <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Default Processing &amp; Posting Settings</h2>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Default Category Mode</label>
+            <select name="default_category_mode" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50">
+              <option value="spent" {% if config.default_category_mode == 'spent' %}selected{% endif %}>Spent Category</option>
+              <option value="budget" {% if config.default_category_mode == 'budget' %}selected{% endif %}>Budget Category</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Default M-Pesa Account</label>
+            <select name="default_account" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50">
+              <option value="">Auto (Default Account)</option>
+              {% for acct in accounts %}
+                <option value="{{ acct.id }}" {% if config.default_account_id == acct.id %}selected{% endif %}>{{ acct.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="sm:col-span-2">
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Default Transaction Fee Budget Category</label>
+            <select name="default_fee_budget_category" class="w-full rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-2 text-sm text-slate-900 dark:text-slate-50">
+              <option value="">Auto-detect ("FEE") or None</option>
+              {% for bc in budget_categories %}
+                <option value="{{ bc.id }}" {% if config.default_fee_budget_category_id == bc.id %}selected{% endif %}>{{ bc.name }} ({{ bc.grouping.name }})</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <label class="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+          <input type="checkbox" name="is_active" {% if config.is_active %}checked{% endif %} class="rounded" />
+          <span>Enable Android API ingestion</span>
+        </label>
+
+        <div>
+          <button type="submit" class="rounded-full bg-[#ea580c] dark:bg-[#ff6b00] text-white border-0 px-5 py-2 text-xs font-semibold cursor-pointer shadow-sm">
+            Save Settings
+          </button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Manual SMS Paste Panel -->
+  <section id="mpesa-manual-panel" class="hidden rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-5 shadow-sm">
+    <form method="post" action="{% url 'mpesa_manual_ingest' %}" class="space-y-3 m-0">
+      {% csrf_token %}
+      <div class="flex items-center justify-between">
+        <h2 class="m-0 text-base font-bold text-slate-900 dark:text-slate-50">Paste M-Pesa SMS Messages</h2>
+        <span class="text-xs text-slate-500 dark:text-slate-400">One SMS per line to import multiple at once</span>
+      </div>
+      <textarea
+        name="raw_messages"
+        rows="4"
+        placeholder="UA12BC34DE Confirmed. Ksh500.00 paid to NAIVAS SUPERMARKET. on 28/12/26 at 12:34 PM. New M-PESA balance is Ksh4,500.00. Transaction cost, Ksh0.00."
+        class="w-full rounded-xl border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-50 outline-none focus:border-orange-500"
+      ></textarea>
+      <button type="submit" class="rounded-full bg-[#ea580c] dark:bg-[#ff6b00] text-white border-0 px-5 py-2 text-xs font-semibold cursor-pointer shadow-sm">
+        Store Messages
+      </button>
+    </form>
+  </section>
+
+  <!-- Process & Filter Bar -->
+  <section class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <form method="post" action="{% url 'mpesa_process' %}" class="flex flex-wrap items-center gap-2.5 m-0">
+      {% csrf_token %}
+      <span class="text-xs font-semibold text-slate-600 dark:text-slate-300">Categorize using:</span>
+      <select
+        name="category_mode"
+        onchange="window.location.href='?status={{ status_filter }}&mode=' + this.value"
+        class="rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-50 outline-none"
+      >
+        <option value="spent" {% if active_mode == 'spent' %}selected{% endif %}>Spent Category</option>
+        <option value="budget" {% if active_mode == 'budget' %}selected{% endif %}>Budget Category</option>
+      </select>
+      <button
+        type="submit"
+        class="rounded-full bg-[#ea580c] dark:bg-[#ff6b00] hover:opacity-95 text-white border-0 px-5 py-2 text-xs font-semibold cursor-pointer shadow-sm transition-opacity"
+      >
+        Process Pending ({{ counts.pending|add:counts.processed }})
+      </button>
+    </form>
+
+    <!-- Status Filter Tabs -->
+    <div class="inline-flex flex-wrap items-center gap-1 rounded-full border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-1">
+      <a href="?status=all&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'all' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">All ({{ counts.all }})</a>
+      <a href="?status=pending&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'pending' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Pending ({{ counts.pending }})</a>
+      <a href="?status=processed&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'processed' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Processed ({{ counts.processed }})</a>
+      <a href="?status=posted&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'posted' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Posted ({{ counts.posted }})</a>
+      <a href="?status=ignored&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'ignored' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Ignored ({{ counts.ignored }})</a>
+    </div>
+  </section>
+
+  <!-- Batch Form & Messages Table -->
+  <form id="mpesa-batch-form" method="post" action="{% url 'mpesa_batch_action' %}" class="space-y-4">
+    {% csrf_token %}
+    <input type="hidden" name="category_mode" value="{{ active_mode }}" />
+    <input type="hidden" name="next" value="{% url 'mpesa_inbox' %}?status={{ status_filter }}&mode={{ active_mode }}" />
+
+    <!-- Batch Actions Bar -->
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="submit"
+          name="action"
+          value="train_batch"
+          class="rounded-full border border-sky-500/40 bg-sky-500/10 px-4 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/20 transition-colors"
+        >
+          Train Selected Batch
+        </button>
+        <button
+          type="submit"
+          name="action"
+          value="post_selected"
+          class="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer hover:bg-emerald-500/20 transition-colors"
+        >
+          Post Selected to PesaTrack
+        </button>
+        <button
+          type="submit"
+          name="action"
+          value="ignore_selected"
+          class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+        >
+          Ignore Selected
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span class="text-slate-500 dark:text-slate-400">Post to Account:</span>
+        <select name="account_id" class="rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-50">
+          <option value="">Default ({{ config.default_account.name|default:"Auto" }})</option>
+          {% for acct in accounts %}
+            <option value="{{ acct.id }}">{{ acct.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <!-- Messages Table -->
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1e2a3b] bg-white dark:bg-[#131b26] shadow-sm overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-left text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 dark:border-[#1e2a3b] bg-slate-50/70 dark:bg-[#0f1622]/60 text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <th class="py-3 px-3 w-8">
+                <input type="checkbox" onclick="document.querySelectorAll('.mpesa-row-cb').forEach(cb => cb.checked = this.checked)" />
+              </th>
+              <th class="py-3 px-3">Date &amp; Time</th>
+              <th class="py-3 px-3">M-Pesa Details</th>
+              <th class="py-3 px-3 text-right">Amount</th>
+              <th class="py-3 px-3">Prediction</th>
+              <th class="py-3 px-3">Category ({{ active_mode|title }})</th>
+              <th class="py-3 px-3">Status</th>
+              <th class="py-3 px-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 dark:divide-[#1e2a3b]">
+            {% for msg in mpesa_messages %}
+              <tr class="hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
+                <td class="py-3 px-3 align-top">
+                  <input type="checkbox" name="selected_ids" value="{{ msg.id }}" class="mpesa-row-cb" />
+                </td>
+                <td class="py-3 px-3 align-top whitespace-nowrap">
+                  <div class="font-medium text-slate-900 dark:text-slate-50">{{ msg.transaction_date|date:"Y-m-d" }}</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">
+                    {% if msg.payment_time %}
+                      {{ msg.payment_time|time:"g:i A" }}
+                    {% else %}
+                      &mdash;
+                    {% endif %}
+                  </div>
+                </td>
+                <td class="py-3 px-3 align-top max-w-[280px]">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="px-2 py-0.5 rounded-full text-[0.7rem] font-semibold bg-slate-100 dark:bg-[#1e293b] text-slate-700 dark:text-slate-200">{{ msg.tx_type }}</span>
+                    {% if msg.mpesa_code %}
+                      <span class="text-[0.72rem] font-mono text-slate-500 dark:text-slate-400">{{ msg.mpesa_code }}</span>
+                    {% endif %}
+                  </div>
+                  <div class="mt-1 font-semibold text-slate-900 dark:text-slate-50 truncate" title="{{ msg.raw_message }}">
+                    {{ msg.entity }}
+                  </div>
+                  {% if msg.paybill_account %}
+                    <div class="text-xs text-slate-500 dark:text-slate-400">Acc: {{ msg.paybill_account }}</div>
+                  {% endif %}
+                </td>
+                <td class="py-3 px-3 align-top text-right whitespace-nowrap">
+                  <div class="font-bold text-slate-900 dark:text-slate-50">{{ msg.amount|money }}</div>
+                  {% if msg.tx_cost > 0 %}
+                    <div class="text-xs text-amber-600 dark:text-amber-400">Fee: {{ msg.tx_cost|money }}</div>
+                  {% endif %}
+                </td>
+                <td class="py-3 px-3 align-top">
+                  {% if msg.tx_type == 'Money Received' %}
+                    <span class="px-2 py-0.5 rounded-full text-[0.72rem] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">Income</span>
+                  {% elif active_mode == 'spent' and msg.predicted_spent_category %}
+                    <div class="text-xs font-semibold text-slate-800 dark:text-slate-100">{{ msg.predicted_spent_category.name }}</div>
+                    <div class="text-[0.7rem] text-slate-500 dark:text-slate-400">{{ msg.prediction_source|upper }} &bull; {% widthratio msg.prediction_confidence 1 100 %}%</div>
+                  {% elif active_mode == 'budget' and msg.predicted_budget_category %}
+                    <div class="text-xs font-semibold text-slate-800 dark:text-slate-100">{{ msg.predicted_budget_category.name }}</div>
+                    <div class="text-[0.7rem] text-slate-500 dark:text-slate-400">{{ msg.prediction_source|upper }} &bull; {% widthratio msg.prediction_confidence 1 100 %}%</div>
+                  {% else %}
+                    <span class="text-xs text-slate-400">Unpredicted</span>
+                  {% endif %}
+                </td>
+                <td class="py-3 px-3 align-top">
+                  {% if msg.tx_type == 'Money Received' %}
+                    <span class="text-xs text-slate-500 dark:text-slate-400">Auto-posted as Income</span>
+                  {% elif msg.status == 'posted' %}
+                    <span class="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {% if msg.selected_spent_category %}{{ msg.selected_spent_category.name }}{% elif msg.selected_budget_category %}{{ msg.selected_budget_category.name }}{% else %}&mdash;{% endif %}
+                    </span>
+                  {% else %}
+                    <select
+                      id="cat-select-{{ msg.id }}"
+                      name="cat_{{ msg.id }}"
+                      class="w-full min-w-[165px] rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-50"
+                    >
+                      <option value="">-- Select {{ active_mode|title }} Category --</option>
+                      {% if active_mode == 'spent' %}
+                        {% for sc in spent_categories %}
+                          <option value="{{ sc.id }}" {% if msg.selected_spent_category_id == sc.id %}selected{% endif %}>{{ sc.name }}</option>
+                        {% endfor %}
+                      {% else %}
+                        {% for bc in budget_categories %}
+                          <option value="{{ bc.id }}" {% if msg.selected_budget_category_id == bc.id %}selected{% endif %}>{{ bc.name }}</option>
+                        {% endfor %}
+                      {% endif %}
+                    </select>
+                    {% if msg.trained_at %}
+                      <div class="mt-1 text-[0.68rem] text-sky-600 dark:text-sky-400">Trained{% if msg.was_corrected %} (corrected){% endif %}</div>
+                    {% endif %}
+                  {% endif %}
+                </td>
+                <td class="py-3 px-3 align-top whitespace-nowrap">
+                  {% if msg.status == 'posted' %}
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      Posted{% if msg.posted_transaction %} (TX-{{ msg.posted_transaction.id }}){% endif %}
+                    </span>
+                  {% elif msg.status == 'processed' %}
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300">Processed</span>
+                  {% elif msg.status == 'ignored' %}
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">Ignored</span>
+                  {% else %}
+                    <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">Pending</span>
+                  {% endif %}
+                </td>
+                <td class="py-3 px-3 align-top text-right whitespace-nowrap">
+                  <div class="inline-flex items-center gap-1.5">
+                    {% if msg.status != 'posted' and msg.tx_type != 'Money Received' %}
+                      <button
+                        type="button"
+                        onclick="submitMpesaSingle('{% url 'mpesa_train_single' msg.id %}', {{ msg.id }})"
+                        class="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs font-semibold text-sky-700 dark:text-sky-300 cursor-pointer hover:bg-sky-500/20"
+                        title="Online single-example training"
+                      >Train</button>
+                    {% endif %}
+                    {% if msg.status != 'posted' %}
+                      <button
+                        type="button"
+                        onclick="submitMpesaSingle('{% url 'mpesa_post_single' msg.id %}', {{ msg.id }})"
+                        class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer hover:bg-emerald-500/20"
+                        title="Post to PesaTrack"
+                      >Post</button>
+                      <button
+                        type="button"
+                        onclick="submitMpesaRowAction('{% url 'mpesa_ignore' msg.id %}')"
+                        class="rounded-lg border border-slate-300 dark:border-[#26354a] bg-transparent px-2 py-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >{% if msg.status == 'ignored' %}Reopen{% else %}Ignore{% endif %}</button>
+                    {% endif %}
+                    <button
+                      type="button"
+                      onclick="submitMpesaRowAction('{% url 'mpesa_delete' msg.id %}')"
+                      class="rounded-lg border border-red-500/30 bg-transparent px-2 py-1 text-xs text-red-600 dark:text-red-400 cursor-pointer"
+                    >&times;</button>
+                  </div>
+                </td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="8" class="py-10 px-4 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No M-Pesa messages yet. Send messages from your Android app or click <strong>+ Paste SMS</strong> above.
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </form>
+
+  <!-- Hidden helper form for single-row actions (Train, Post, Ignore, Delete) -->
+  <form id="mpesa-single-form" method="post" class="hidden">
+    {% csrf_token %}
+    <input type="hidden" name="category_mode" value="{{ active_mode }}" />
+    <input type="hidden" name="category_id" id="mpesa-single-cat" value="" />
+    <input type="hidden" name="next" value="{% url 'mpesa_inbox' %}?status={{ status_filter }}&mode={{ active_mode }}" />
+  </form>
+</div>
+
+<script>
+  function submitMpesaSingle(actionUrl, msgId) {
+    var form = document.getElementById('mpesa-single-form');
+    var selectEl = document.getElementById('cat-select-' + msgId);
+    document.getElementById('mpesa-single-cat').value = selectEl ? selectEl.value : '';
+    form.action = actionUrl;
+    form.submit();
+  }
+  function submitMpesaRowAction(actionUrl) {
+    var form = document.getElementById('mpesa-single-form');
+    document.getElementById('mpesa-single-cat').value = '';
+    form.action = actionUrl;
+    form.submit();
+  }
+</script>
+{% endblock %}
