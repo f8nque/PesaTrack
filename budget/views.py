@@ -3645,7 +3645,7 @@ def mpesa_inbox_view(request):
 
     spent_model = MpesaCategorizerModel.objects.filter(user=request.user, category_mode='spent').first()
     budget_model = MpesaCategorizerModel.objects.filter(user=request.user, category_mode='budget').first()
-    ingest_url = request.build_absolute_uri(reverse('api_mpesa_ingest'))
+    ingest_url = request.build_absolute_uri('/').rstrip('/')
 
     ctx = _base_context('mpesa')
     ctx.update({

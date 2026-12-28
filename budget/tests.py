@@ -3171,6 +3171,8 @@ class MpesaSmsWorkflowTests(TestCase):
         self.assertContains(res_inbox, 'M-Pesa SMS Inbox')
         self.assertContains(res_inbox, 'clearMpesaSelection()')
         self.assertContains(res_inbox, 'value="delete_selected"')
+        self.assertContains(res_inbox, 'http://testserver</code>')
+        self.assertNotContains(res_inbox, '/api/mpesa/ingest/')
 
     def test_batch_delete_selected_clears_messages_without_posting(self):
         from .models import MpesaMessage, Transaction
