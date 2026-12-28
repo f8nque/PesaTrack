@@ -3171,6 +3171,8 @@ class MpesaSmsWorkflowTests(TestCase):
         self.assertContains(res_inbox, 'M-Pesa SMS Inbox')
         self.assertContains(res_inbox, 'clearMpesaSelection()')
         self.assertContains(res_inbox, 'value="delete_selected"')
+        self.assertContains(res_inbox, 'openMpesaSmsModal(this)')
+        self.assertContains(res_inbox, 'id="mpesa-sms-modal"')
         self.assertContains(res_inbox, 'http://testserver</code>')
         self.assertNotContains(res_inbox, '/api/mpesa/ingest/')
 
@@ -3193,3 +3195,94 @@ class MpesaSmsWorkflowTests(TestCase):
         self.assertFalse(MpesaMessage.objects.filter(id__in=[m1.id, m2.id]).exists())
         self.assertTrue(MpesaMessage.objects.filter(id=m3.id).exists())
         self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+    def test_ignored_messages_hidden_unpostable_and_idempotent(self):
+        from .models import MpesaMessage, Transaction
+        from .mpesa import get_or_create_mpesa_config, ingest_mpesa_messages, post_mpesa_messages
+
+        config = get_or_create_mpesa_config(self.user)
+        sms_ignored_expense = 'UD11AA11AA Confirmed. Ksh500.00 paid to NAIVAS. on 28/12/26 at 11:00 AM. Transaction cost, Ksh0.00.'
+        sms_ignored_income = 'UD22BB22BB Confirmed. You have received Ksh2,000.00 from JOHN DOE on 28/12/26 at 11:30 AM. New M-PESA balance is Ksh5,000.00.'
+        sms_active = 'UD33CC33CC Confirmed. Ksh300.00 paid to CARREFOUR. on 28/12/26 at 12:00 PM. Transaction cost, Ksh0.00.'
+
+        msgs, _ = ingest_mpesa_messages(self.user, [
+            sms_ignored_expense,
+            sms_ignored_income,
+            sms_active,
+        ])
+        m_exp, m_inc, m_act = msgs
+
+        # Ignore m_exp via single-row action and m_inc via batch action
+        self.client.post(f'/mpesa/{m_exp.id}/ignore/')
+        self.client.post('/mpesa/batch/', {
+            'action': 'ignore_selected',
+            'selected_ids': [m_inc.id],
+        })
+        m_exp.refresh_from_db()
+        m_inc.refresh_from_db()
+        self.assertEqual(m_exp.status, 'ignored')
+        self.assertEqual(m_inc.status, 'ignored')
+
+        # Default inbox ('all') hides ignored messages and counts only non-ignored
+        res_inbox = self.client.get('/mpesa/')
+        self.assertEqual(res_inbox.status_code, 200)
+        self.assertContains(res_inbox, 'All (1)')
+        self.assertContains(res_inbox, 'Ignored (2)')
+        self.assertContains(res_inbox, 'UD33CC33CC')
+        self.assertNotContains(res_inbox, 'UD11AA11AA')
+        self.assertNotContains(res_inbox, 'UD22BB22BB')
+
+        # Ignored tab shows ignored messages with Reopen and without Post button
+        res_ignored = self.client.get('/mpesa/?status=ignored')
+        self.assertEqual(res_ignored.status_code, 200)
+        self.assertContains(res_ignored, 'UD11AA11AA')
+        self.assertContains(res_ignored, 'UD22BB22BB')
+        self.assertContains(res_ignored, 'Reopen')
+        self.assertNotContains(res_ignored, 'title="Post to PesaTrack"')
+
+        # Ignored messages are not postable (single post, batch post, and service function)
+        self.client.post(f'/mpesa/{m_exp.id}/post/', {
+            'category_mode': 'spent',
+            'category_id': self.scat_groceries.id,
+            'account_id': self.mpesa_acct.id,
+        })
+        self.client.post(f'/mpesa/{m_inc.id}/post/', {'account_id': self.mpesa_acct.id})
+        self.client.post('/mpesa/batch/', {
+            'action': 'post_selected',
+            'category_mode': 'spent',
+            'selected_ids': [m_exp.id, m_inc.id],
+            f'cat_{m_exp.id}': self.scat_groceries.id,
+            'account_id': self.mpesa_acct.id,
+        })
+        direct_res = post_mpesa_messages(self.user, [m_exp, m_inc], account=self.mpesa_acct)
+        self.assertEqual(direct_res['posted'], 0)
+        self.assertEqual(direct_res['merged'], 0)
+        self.assertEqual(direct_res['skipped'], 2)
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 0)
+
+        # Re-sending the last N SMS via API retains idempotency for ignored records
+        res_reingest = self.client.post(
+            '/api/mpesa/ingest/',
+            data=json.dumps({
+                'source_app': 'android_last_n',
+                'messages': [
+                    {'message': sms_ignored_expense},
+                    {'message': sms_ignored_income},
+                    {'message': sms_active},
+                ],
+            }),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {config.api_token}',
+        )
+        self.assertEqual(res_reingest.status_code, 201)
+        self.assertEqual(res_reingest.json()['received'], 0)
+        self.assertEqual(res_reingest.json()['skipped_duplicates'], 3)
+        self.assertEqual(MpesaMessage.objects.filter(user=self.user).count(), 3)
+
+        # Reopen restores message to pending and makes it visible in default inbox
+        self.client.post(f'/mpesa/{m_exp.id}/ignore/')
+        m_exp.refresh_from_db()
+        self.assertEqual(m_exp.status, 'pending')
+        res_after_reopen = self.client.get('/mpesa/')
+        self.assertContains(res_after_reopen, 'All (2)')
+        self.assertContains(res_after_reopen, 'UD11AA11AA')

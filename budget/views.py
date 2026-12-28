@@ -3612,7 +3612,7 @@ def mpesa_inbox_view(request):
 
     all_qs = MpesaMessage.objects.filter(user=request.user)
     counts = {
-        'all': all_qs.count(),
+        'all': all_qs.exclude(status='ignored').count(),
         'pending': all_qs.filter(status='pending').count(),
         'processed': all_qs.filter(status='processed').count(),
         'posted': all_qs.filter(status='posted').count(),
@@ -3624,7 +3624,9 @@ def mpesa_inbox_view(request):
         'selected_spent_category', 'selected_budget_category',
         'posted_transaction',
     )
-    if status_filter != 'all':
+    if status_filter == 'all':
+        msgs_qs = msgs_qs.exclude(status='ignored')
+    else:
         msgs_qs = msgs_qs.filter(status=status_filter)
 
     spent_categories = list(
@@ -3770,6 +3772,12 @@ def mpesa_train_single(request, pk):
 @require_POST
 def mpesa_post_single(request, pk):
     msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    if msg.status == 'ignored':
+        messages.error(request, 'Ignored M-Pesa messages cannot be posted. Reopen it first.')
+        return _safe_redirect(request, 'mpesa_inbox')
+    if msg.status == 'posted':
+        messages.info(request, f'M-Pesa message {msg.mpesa_code or msg.id} is already posted.')
+        return _safe_redirect(request, 'mpesa_inbox')
     category_mode = request.POST.get('category_mode', msg.category_mode or 'spent')
     cat_id_raw = (request.POST.get('category_id') or '').strip()
 
@@ -3838,6 +3846,8 @@ def mpesa_batch_action(request):
     elif action == 'post_selected':
         # Apply any inline category edits before posting
         for msg in msgs:
+            if msg.status in ('posted', 'ignored'):
+                continue
             raw_cat = (request.POST.get(f'cat_{msg.id}') or '').strip()
             if raw_cat.isdigit() and msg.tx_type != 'Money Received':
                 cat_id = int(raw_cat)

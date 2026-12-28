@@ -320,6 +320,10 @@ def ingest_mpesa_messages(user, raw_messages: list, source_app: str = 'android')
         .exclude(mpesa_code='')
         .values_list('mpesa_code', flat=True)
     )
+    existing_raws = set(
+        MpesaMessage.objects.filter(user=user, mpesa_code='')
+        .values_list('raw_message', flat=True)
+    )
 
     for item in raw_messages:
         if isinstance(item, dict):
@@ -334,8 +338,13 @@ def ingest_mpesa_messages(user, raw_messages: list, source_app: str = 'android')
         if code and code in existing_codes:
             skipped_duplicates += 1
             continue
+        if not code and parsed['raw'] in existing_raws:
+            skipped_duplicates += 1
+            continue
         if code:
             existing_codes.add(code)
+        else:
+            existing_raws.add(parsed['raw'])
 
         msg = MpesaMessage.objects.create(
             user=user,
@@ -521,7 +530,7 @@ def post_mpesa_messages(user, messages_list, account=None, fee_budget_category=N
 
     with transaction.atomic():
         for msg in messages_list:
-            if msg.status == 'posted':
+            if msg.status in ('posted', 'ignored'):
                 skipped_count += 1
                 continue
 
