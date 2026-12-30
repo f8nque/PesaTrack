@@ -3286,3 +3286,95 @@ class MpesaSmsWorkflowTests(TestCase):
         res_after_reopen = self.client.get('/mpesa/')
         self.assertContains(res_after_reopen, 'All (2)')
         self.assertContains(res_after_reopen, 'UD11AA11AA')
+
+    def test_hide_action_applies_only_to_posted_messages(self):
+        from .models import MpesaMessage
+        from .mpesa import get_or_create_mpesa_config, ingest_mpesa_messages
+
+        config = get_or_create_mpesa_config(self.user)
+        sms_posted_1 = 'UE11AA11AA Confirmed. Ksh400.00 paid to NAIVAS. on 28/12/26 at 10:00 AM. Transaction cost, Ksh0.00.'
+        sms_posted_2 = 'UE22BB22BB Confirmed. Ksh600.00 paid to CARREFOUR. on 28/12/26 at 11:00 AM. Transaction cost, Ksh0.00.'
+        sms_pending = 'UE33CC33CC Confirmed. Ksh250.00 paid to JAVA HOUSE. on 28/12/26 at 12:00 PM. Transaction cost, Ksh0.00.'
+
+        msgs, _ = ingest_mpesa_messages(self.user, [sms_posted_1, sms_posted_2, sms_pending])
+        m_post1, m_post2, m_pend = msgs
+
+        # Post m_post1 and m_post2
+        for m in (m_post1, m_post2):
+            self.client.post(f'/mpesa/{m.id}/post/', {
+                'category_mode': 'spent',
+                'category_id': self.scat_groceries.id,
+                'account_id': self.mpesa_acct.id,
+            })
+            m.refresh_from_db()
+            self.assertEqual(m.status, 'posted')
+
+        # Inbox shows Hide for posted messages and Post/Ignore for pending
+        res_inbox = self.client.get('/mpesa/')
+        self.assertContains(res_inbox, f'/mpesa/{m_post1.id}/hide/')
+        self.assertNotContains(res_inbox, f'/mpesa/{m_pend.id}/hide/')
+        self.assertContains(res_inbox, f'/mpesa/{m_pend.id}/ignore/')
+        self.assertContains(res_inbox, 'All (3)')
+        self.assertContains(res_inbox, 'Posted (2)')
+        self.assertContains(res_inbox, 'Hidden (0)')
+
+        # Attempting to hide a pending message is rejected and leaves it visible
+        self.client.post(f'/mpesa/{m_pend.id}/hide/')
+        m_pend.refresh_from_db()
+        self.assertFalse(m_pend.is_hidden)
+        self.assertEqual(m_pend.status, 'pending')
+
+        # Single-row hide on m_post1 hides it while keeping status='posted'
+        self.client.post(f'/mpesa/{m_post1.id}/hide/')
+        m_post1.refresh_from_db()
+        self.assertTrue(m_post1.is_hidden)
+        self.assertEqual(m_post1.status, 'posted')
+
+        res_after_hide = self.client.get('/mpesa/')
+        self.assertContains(res_after_hide, 'M-Pesa message UE11AA11AA hidden.')
+        self.assertContains(res_after_hide, 'All (2)')
+        self.assertContains(res_after_hide, 'Posted (1)')
+        self.assertContains(res_after_hide, 'Hidden (1)')
+        self.assertNotContains(res_after_hide, f'/mpesa/{m_post1.id}/hide/')
+        self.assertContains(res_after_hide, 'UE22BB22BB')
+        self.assertContains(res_after_hide, 'UE33CC33CC')
+
+        # Hidden tab shows hidden posted message with Unhide button
+        res_hidden = self.client.get('/mpesa/?status=hidden')
+        self.assertEqual(res_hidden.status_code, 200)
+        self.assertContains(res_hidden, 'UE11AA11AA')
+        self.assertContains(res_hidden, 'Unhide')
+
+        # Re-ingesting hidden posted message still deduplicates
+        res_reingest = self.client.post(
+            '/api/mpesa/ingest/',
+            data=json.dumps({'source_app': 'android', 'messages': [{'message': sms_posted_1}]}),
+            content_type='application/json',
+            HTTP_AUTHORIZATION=f'Bearer {config.api_token}',
+        )
+        self.assertEqual(res_reingest.status_code, 201)
+        self.assertEqual(res_reingest.json()['received'], 0)
+        self.assertEqual(res_reingest.json()['skipped_duplicates'], 1)
+
+        # Batch hide_selected hides only posted messages (m_post2) and leaves m_pend visible
+        self.client.post('/mpesa/batch/', {
+            'action': 'hide_selected',
+            'selected_ids': [m_post2.id, m_pend.id],
+        })
+        m_post2.refresh_from_db()
+        m_pend.refresh_from_db()
+        self.assertTrue(m_post2.is_hidden)
+        self.assertFalse(m_pend.is_hidden)
+
+        # Single-row unhide and batch unhide restore posted messages
+        self.client.post(f'/mpesa/{m_post1.id}/hide/')
+        m_post1.refresh_from_db()
+        self.assertFalse(m_post1.is_hidden)
+
+        self.client.post('/mpesa/batch/', {
+            'action': 'unhide_selected',
+            'selected_ids': [m_post2.id],
+        })
+        m_post2.refresh_from_db()
+        self.assertFalse(m_post2.is_hidden)
+        self.assertEqual(MpesaMessage.objects.filter(user=self.user, is_hidden=True).count(), 0)

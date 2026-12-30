@@ -109,5 +109,6 @@ urlpatterns = [
     path('mpesa/<int:pk>/train/', views.mpesa_train_single, name='mpesa_train_single'),
     path('mpesa/<int:pk>/post/', views.mpesa_post_single, name='mpesa_post_single'),
     path('mpesa/<int:pk>/ignore/', views.mpesa_ignore, name='mpesa_ignore'),
+    path('mpesa/<int:pk>/hide/', views.mpesa_hide, name='mpesa_hide'),
     path('mpesa/<int:pk>/delete/', views.mpesa_delete, name='mpesa_delete'),
 ]

@@ -198,6 +198,7 @@
       <a href="?status=processed&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'processed' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Processed ({{ counts.processed }})</a>
       <a href="?status=posted&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'posted' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Posted ({{ counts.posted }})</a>
       <a href="?status=ignored&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'ignored' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Ignored ({{ counts.ignored }})</a>
+      <a href="?status=hidden&mode={{ active_mode }}" class="rounded-full px-3 py-1 text-xs font-semibold no-underline {% if status_filter == 'hidden' %}bg-[#ea580c] dark:bg-[#ff6b00] text-white{% else %}text-slate-600 dark:text-slate-300{% endif %}">Hidden ({{ counts.hidden }})</a>
     </div>
   </section>
 
@@ -234,6 +235,25 @@
         >
           Ignore Selected
         </button>
+        {% if status_filter == 'hidden' %}
+          <button
+            type="submit"
+            name="action"
+            value="unhide_selected"
+            class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+          >
+            Unhide Selected
+          </button>
+        {% else %}
+          <button
+            type="submit"
+            name="action"
+            value="hide_selected"
+            class="rounded-full border border-slate-300 dark:border-[#26354a] bg-transparent px-4 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+          >
+            Hide Posted Selected
+          </button>
+        {% endif %}
         <button
           type="submit"
           name="action"
@@ -404,7 +424,14 @@
                         title="Post to PesaTrack"
                       >Post</button>
                     {% endif %}
-                    {% if msg.status != 'posted' %}
+                    {% if msg.status == 'posted' %}
+                      <button
+                        type="button"
+                        onclick="submitMpesaRowAction('{% url 'mpesa_hide' msg.id %}')"
+                        class="rounded-lg border border-slate-300 dark:border-[#26354a] bg-transparent px-2 py-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/5"
+                        title="{% if msg.is_hidden %}Unhide posted transaction{% else %}Hide posted transaction{% endif %}"
+                      >{% if msg.is_hidden %}Unhide{% else %}Hide{% endif %}</button>
+                    {% else %}
                       <button
                         type="button"
                         onclick="submitMpesaRowAction('{% url 'mpesa_ignore' msg.id %}')"

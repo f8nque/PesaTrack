@@ -3603,7 +3603,7 @@ def api_mpesa_ingest(request):
 def mpesa_inbox_view(request):
     config = get_or_create_mpesa_config(request.user)
     status_filter = (request.GET.get('status') or 'all').strip().lower()
-    if status_filter not in ('all', 'pending', 'processed', 'posted', 'ignored'):
+    if status_filter not in ('all', 'pending', 'processed', 'posted', 'ignored', 'hidden'):
         status_filter = 'all'
 
     active_mode = (request.GET.get('mode') or config.default_category_mode or 'spent').strip().lower()
@@ -3612,11 +3612,12 @@ def mpesa_inbox_view(request):
 
     all_qs = MpesaMessage.objects.filter(user=request.user)
     counts = {
-        'all': all_qs.exclude(status='ignored').count(),
-        'pending': all_qs.filter(status='pending').count(),
-        'processed': all_qs.filter(status='processed').count(),
-        'posted': all_qs.filter(status='posted').count(),
+        'all': all_qs.exclude(status='ignored').filter(is_hidden=False).count(),
+        'pending': all_qs.filter(status='pending', is_hidden=False).count(),
+        'processed': all_qs.filter(status='processed', is_hidden=False).count(),
+        'posted': all_qs.filter(status='posted', is_hidden=False).count(),
         'ignored': all_qs.filter(status='ignored').count(),
+        'hidden': all_qs.filter(status='posted', is_hidden=True).count(),
     }
 
     msgs_qs = all_qs.select_related(
@@ -3625,9 +3626,13 @@ def mpesa_inbox_view(request):
         'posted_transaction',
     )
     if status_filter == 'all':
-        msgs_qs = msgs_qs.exclude(status='ignored')
+        msgs_qs = msgs_qs.exclude(status='ignored').filter(is_hidden=False)
+    elif status_filter == 'hidden':
+        msgs_qs = msgs_qs.filter(status='posted', is_hidden=True)
+    elif status_filter == 'ignored':
+        msgs_qs = msgs_qs.filter(status='ignored')
     else:
-        msgs_qs = msgs_qs.filter(status=status_filter)
+        msgs_qs = msgs_qs.filter(status=status_filter, is_hidden=False)
 
     spent_categories = list(
         SpentCategory.objects.filter(user=request.user, is_active=True)
@@ -3879,6 +3884,19 @@ def mpesa_batch_action(request):
             user=request.user, id__in=selected_ids
         ).exclude(status='posted').update(status='ignored')
         messages.info(request, f'Ignored {updated} M-Pesa message(s).')
+    elif action == 'hide_selected':
+        updated = MpesaMessage.objects.filter(
+            user=request.user, id__in=selected_ids, status='posted', is_hidden=False
+        ).update(is_hidden=True)
+        if updated:
+            messages.info(request, f'Hid {updated} posted M-Pesa message(s).')
+        else:
+            messages.info(request, 'Only posted M-Pesa messages can be hidden. Use Ignore for unposted messages.')
+    elif action == 'unhide_selected':
+        updated = MpesaMessage.objects.filter(
+            user=request.user, id__in=selected_ids, status='posted', is_hidden=True
+        ).update(is_hidden=False)
+        messages.info(request, f'Unhid {updated} posted M-Pesa message(s).')
     elif action == 'delete_selected':
         qs = MpesaMessage.objects.filter(user=request.user, id__in=selected_ids)
         deleted_count = qs.count()
@@ -3897,6 +3915,22 @@ def mpesa_ignore(request, pk):
     if msg.status != 'posted':
         msg.status = 'ignored' if msg.status != 'ignored' else 'pending'
         msg.save(update_fields=['status'])
+    return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+@require_POST
+def mpesa_hide(request, pk):
+    msg = get_object_or_404(MpesaMessage, pk=pk, user=request.user)
+    if msg.status != 'posted':
+        messages.error(request, 'Only posted M-Pesa messages can be hidden. Use Ignore for unposted messages.')
+        return _safe_redirect(request, 'mpesa_inbox')
+    msg.is_hidden = not msg.is_hidden
+    msg.save(update_fields=['is_hidden'])
+    messages.info(
+        request,
+        f'M-Pesa message {msg.mpesa_code or msg.id} {"hidden" if msg.is_hidden else "unhidden"}.',
+    )
     return _safe_redirect(request, 'mpesa_inbox')
 
 

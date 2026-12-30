@@ -732,6 +732,7 @@ class MpesaMessage(models.Model):
         Transaction, null=True, blank=True, on_delete=models.SET_NULL,
         related_name='mpesa_source_messages'
     )
+    is_hidden = models.BooleanField(default=False, db_index=True)
     source_app = models.CharField(max_length=60, blank=True, default='android')
     received_at = models.DateTimeField(default=timezone.now)
     processed_at = models.DateTimeField(null=True, blank=True)
