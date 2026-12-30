@@ -552,7 +552,7 @@ def compute_financial_health_report(
         })
 
     # ------------------------------------------------------------------
-    # 5. Saved Savings Goals & Action Plan
+    # 5. Saved Savings Goals (Actual Unredeemed Savings) & Action Plan
     # ------------------------------------------------------------------
     saved_goals_qs = list(SavingsGoal.objects.filter(user=user, is_active=True).select_related('account'))
     active_goal = None
@@ -563,20 +563,70 @@ def compute_financial_health_report(
         except (TypeError, ValueError):
             active_goal = None
 
-    saved_goals = [
-        {
+    # Pre-fetch savings transfers for unlinked goals (actual unredeemed savings)
+    unlinked_goals = [g for g in saved_goals_qs if not g.account_id]
+    savings_xfer_rows = []
+    if unlinked_goals:
+        earliest_begin = min(g.begin_date for g in unlinked_goals)
+        savings_xfer_rows = list(
+            Transaction.objects.filter(
+                user=user,
+                is_active=True,
+                kind='transfer',
+                spent_category__is_savings=True,
+                transaction_date__gte=earliest_begin,
+                transaction_date__lte=today,
+            ).values('transaction_date', 'amount', 'is_savings_reversal')
+        )
+
+    saved_goals = []
+    active_goal_dict = None
+    for g in saved_goals_qs:
+        g_target = _to_float(g.target_amount)
+        if g.account_id and g.account:
+            unredeemed_saved = max(0.0, _to_float(g.account.balance))
+        else:
+            net_since = 0.0
+            for row in savings_xfer_rows:
+                if row['transaction_date'] >= g.begin_date:
+                    amt = _to_float(row['amount'])
+                    net_since += (-amt if row['is_savings_reversal'] else amt)
+            unredeemed_saved = max(0.0, _to_float(g.starting_amount) + net_since)
+
+        g_remaining = max(0.0, g_target - unredeemed_saved)
+        g_progress = round(min(100.0, (unredeemed_saved / g_target) * 100.0), 1) if g_target > 0 else 100.0
+
+        total_days = max(1, (g.target_date - g.begin_date).days)
+        elapsed_days = max(0, min(total_days, (today - g.begin_date).days))
+        expected_pct = round((elapsed_days / total_days) * 100.0, 1)
+        pace_diff = round(g_progress - expected_pct, 1)
+        if g_progress >= 100.0:
+            pace_status = 'Achieved'
+        elif pace_diff >= 2.0:
+            pace_status = 'Ahead'
+        elif pace_diff <= -5.0:
+            pace_status = 'Behind'
+        else:
+            pace_status = 'On Pace'
+
+        is_sel = bool(active_goal and active_goal.id == g.id)
+        g_dict = {
             'id': g.id,
             'name': g.name,
-            'target_amount': round(_to_float(g.target_amount), 2),
+            'target_amount': round(g_target, 2),
+            'begin_date': g.begin_date,
             'target_date': g.target_date,
             'account_name': g.account.name if g.account else None,
-            'current_saved': round(g.current_saved, 2),
-            'remaining_amount': round(g.remaining_amount, 2),
-            'progress_pct': g.progress_pct,
-            'is_selected': bool(active_goal and active_goal.id == g.id),
+            'current_saved': round(unredeemed_saved, 2),
+            'remaining_amount': round(g_remaining, 2),
+            'progress_pct': g_progress,
+            'expected_pct': expected_pct,
+            'pace_status': pace_status,
+            'is_selected': is_sel,
         }
-        for g in saved_goals_qs
-    ]
+        saved_goals.append(g_dict)
+        if is_sel:
+            active_goal_dict = g_dict
 
     default_target = round(max(50000.0, monthly_outflow * 3.0), -3) if monthly_outflow > 0 else 50000.0
     if target_amount is not None:
@@ -584,8 +634,8 @@ def compute_financial_health_report(
             goal_amount = max(0.0, float(target_amount))
         except (TypeError, ValueError):
             goal_amount = default_target
-    elif active_goal is not None:
-        goal_amount = active_goal.remaining_amount
+    elif active_goal_dict is not None:
+        goal_amount = active_goal_dict['remaining_amount']
     else:
         goal_amount = default_target
 

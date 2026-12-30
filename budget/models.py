@@ -750,6 +750,7 @@ class SavingsGoal(models.Model):
     user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='savings_goals')
     name = models.CharField(max_length=100)
     target_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    begin_date = models.DateField(default=timezone.localdate)
     target_date = models.DateField()
     account = models.ForeignKey(
         Account, null=True, blank=True, related_name='savings_goals',

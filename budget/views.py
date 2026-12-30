@@ -3979,6 +3979,7 @@ def financial_health_view(request):
         'selected_months': report['months'],
         'target_amount_input': int(round(report['target']['goal_amount'])),
         'target_date_input': report['target']['goal_date'].isoformat(),
+        'today_iso': timezone.localdate().isoformat(),
         'savings_accounts': savings_accounts,
     })
     return render(request, 'budget/health_report.html', ctx)
@@ -3993,6 +3994,7 @@ def financial_health_goal_save(request):
 
     name = (request.POST.get('name') or '').strip()
     raw_amount = (request.POST.get('target_amount') or '').strip()
+    raw_begin = (request.POST.get('begin_date') or '').strip()
     raw_date = (request.POST.get('target_date') or '').strip()
     raw_starting = (request.POST.get('starting_amount') or '0').strip()
     account_id = request.POST.get('account_id') or None
@@ -4008,6 +4010,11 @@ def financial_health_goal_save(request):
     except (InvalidOperation, ValueError):
         messages.error(request, 'Target amount must be a positive number.')
         return redirect('financial_health')
+
+    try:
+        b_date = _date.fromisoformat(raw_begin) if raw_begin else timezone.localdate()
+    except ValueError:
+        b_date = timezone.localdate()
 
     try:
         t_date = _date.fromisoformat(raw_date)
@@ -4028,6 +4035,7 @@ def financial_health_goal_save(request):
         user=request.user,
         name=name,
         target_amount=amount,
+        begin_date=b_date,
         target_date=t_date,
         account=account,
         starting_amount=starting,

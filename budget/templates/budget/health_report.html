@@ -208,8 +208,13 @@
         <input type="hidden" name="months" value="{{ selected_months }}" />
         <div>
           <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Amount ({{ report.currency }})</label>
-          <input type="number" step="100" min="0" name="target_amount" value="{{ target_amount_input }}"
+          <input type="number" step="any" min="0" name="target_amount" value="{{ target_amount_input }}"
                  class="w-36 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-sm outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Start Date</label>
+          <input type="date" name="begin_date" value="{{ today_iso }}" required
+                 class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
         </div>
         <div>
           <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Date</label>
@@ -236,9 +241,17 @@
             <div class="rounded-xl border p-3.5 bg-white dark:bg-[#16202c] space-y-2 {% if g.is_selected %}border-orange-500 ring-1 ring-orange-500/40{% else %}border-slate-200 dark:border-[#233144]{% endif %}">
               <div class="flex items-start justify-between gap-2">
                 <div>
-                  <div class="text-sm font-bold text-slate-900 dark:text-slate-50">{{ g.name }}</div>
+                  <div class="text-sm font-bold text-slate-900 dark:text-slate-50 flex items-center gap-1.5">
+                    <span>{{ g.name }}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[0.65rem] font-semibold
+                      {% if g.pace_status == 'Achieved' or g.pace_status == 'Ahead' %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-300
+                      {% elif g.pace_status == 'On Pace' %}bg-sky-500/15 text-sky-700 dark:text-sky-300
+                      {% else %}bg-amber-500/15 text-amber-700 dark:text-amber-300{% endif %}">
+                      {{ g.pace_status }}
+                    </span>
+                  </div>
                   <div class="text-[0.72rem] text-slate-500 dark:text-slate-400">
-                    Target {{ g.target_amount|money }} by {{ g.target_date|date:"M j, Y" }}
+                    {{ g.begin_date|date:"M j, Y" }} &rarr; {{ g.target_date|date:"M j, Y" }} &bull; Target {{ g.target_amount|money }}
                     {% if g.account_name %}&bull; {{ g.account_name }}{% endif %}
                   </div>
                 </div>
@@ -251,7 +264,7 @@
                 <div class="h-full rounded-full bg-emerald-500" style="width: {{ g.progress_pct }}%"></div>
               </div>
               <div class="flex items-center justify-between text-[0.72rem]">
-                <span class="text-slate-600 dark:text-slate-300">{{ g.current_saved|money }} saved ({{ g.progress_pct }}%)</span>
+                <span class="text-slate-600 dark:text-slate-300">{{ g.current_saved|money }} unredeemed ({{ g.progress_pct }}% vs {{ g.expected_pct }}% expected)</span>
                 <a href="?months={{ selected_months }}&goal={{ g.id }}" class="font-semibold text-[#ea580c] dark:text-[#ff6b00] no-underline hover:underline">
                   {% if g.is_selected %}Active in Solver{% else %}Analyze &rarr;{% endif %}
                 </a>
@@ -270,8 +283,13 @@
         </div>
         <div>
           <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target ({{ report.currency }})</label>
-          <input type="number" step="100" min="1" name="target_amount" value="{{ target_amount_input }}" required
+          <input type="number" step="any" min="1" name="target_amount" value="{{ target_amount_input }}" required
                  class="w-32 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Start Date</label>
+          <input type="date" name="begin_date" value="{{ today_iso }}" required
+                 class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
         </div>
         <div>
           <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Date</label>
@@ -290,7 +308,7 @@
         </div>
         <div>
           <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Saved Already</label>
-          <input type="number" step="100" min="0" name="starting_amount" value="0"
+          <input type="number" step="any" min="0" name="starting_amount" value="0"
                  class="w-28 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
         </div>
         <button type="submit"
@@ -621,6 +639,7 @@
   var baseIncome = {{ report.snapshot.monthly_income|default:0 }};
   var baseOutflow = {{ report.snapshot.monthly_outflow|default:0 }};
   var goalAmount = {{ report.target.goal_amount|default:0 }};
+  var targetMonths = {{ report.target.months_to_goal|default:6 }};
 
   var revSlider = document.getElementById('sim-rev');
   var cutSlider = document.getElementById('sim-cut');
@@ -634,23 +653,38 @@
   function updateSim() {
     var extraRev = parseFloat(revSlider.value || 0);
     var cutPct = parseFloat(cutSlider.value || 0);
+    var cutAmount = baseOutflow * (cutPct / 100);
     document.getElementById('sim-rev-val').textContent = currency + ' ' + extraRev.toLocaleString();
-    document.getElementById('sim-cut-val').textContent = cutPct + '%';
+    document.getElementById('sim-cut-val').textContent = cutPct + '% (' + currency + ' ' + Math.round(cutAmount).toLocaleString() + ')';
 
-    var newOutflow = baseOutflow * (1 - cutPct / 100);
+    var newOutflow = baseOutflow - cutAmount;
     var newSurplus = (baseIncome + extraRev) - newOutflow;
 
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     var surplusEl = document.getElementById('sim-surplus');
     surplusEl.textContent = fmt(newSurplus) + '/mo';
-    surplusEl.className = newSurplus >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-red-600 dark:text-red-400 font-bold';
+    if (newSurplus > 0) {
+      surplusEl.className = 'text-emerald-600 dark:text-emerald-400 font-bold';
+      surplusEl.style.color = isDark ? '#34d399' : '#059669';
+    } else if (newSurplus < 0) {
+      surplusEl.className = 'text-red-600 dark:text-red-400 font-bold';
+      surplusEl.style.color = isDark ? '#f87171' : '#dc2626';
+    } else {
+      surplusEl.className = 'text-slate-600 dark:text-slate-300 font-bold';
+      surplusEl.style.color = '';
+    }
 
     var monthsEl = document.getElementById('sim-months');
     if (goalAmount <= 0) {
       monthsEl.textContent = '0 mo';
+      monthsEl.style.color = isDark ? '#34d399' : '#059669';
     } else if (newSurplus > 0) {
-      monthsEl.textContent = (goalAmount / newSurplus).toFixed(1) + ' months';
+      var neededMonths = goalAmount / newSurplus;
+      monthsEl.textContent = neededMonths.toFixed(1) + ' months';
+      monthsEl.style.color = neededMonths <= targetMonths ? (isDark ? '#34d399' : '#059669') : '';
     } else {
       monthsEl.textContent = 'Never (still burning cash)';
+      monthsEl.style.color = isDark ? '#f87171' : '#dc2626';
     }
   }
 

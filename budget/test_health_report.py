@@ -153,6 +153,48 @@ class FinancialHealthReportTests(TestCase):
         self.assertEqual(res_del.status_code, 302)
         self.assertFalse(SavingsGoal.objects.filter(pk=goal.id).exists())
 
+    def test_unlinked_goal_tracks_unredeemed_savings_since_begin_date_and_pace(self):
+        ref = date(2026, 12, 30)
+        b_sav = BudgetCategory.objects.create(
+            user=self.user, grouping=self.grp, name='Savings', category_type='savings'
+        )
+        s_sav = SpentCategory.objects.create(
+            user=self.user, budget_category=b_sav, name='MMF Deposit', is_savings=True
+        )
+        # Goal started Oct 1, 2026 -> target Mar 31, 2027 (~50% elapsed on Dec 30)
+        goal = SavingsGoal.objects.create(
+            user=self.user,
+            name='Car Fund',
+            target_amount=Decimal('100000.00'),
+            begin_date=date(2026, 10, 1),
+            target_date=date(2027, 3, 31),
+            starting_amount=Decimal('10000.00'),
+        )
+        # Transfer before begin_date (should be ignored)
+        Transaction.objects.create(
+            user=self.user, kind='transfer', account=self.mpesa, to_account=self.sacco,
+            spent_category=s_sav, amount=Decimal('50000.00'), transaction_date=date(2026, 9, 15),
+        )
+        # Transfer after begin_date: +60,000, reversal: -15,000 -> net +45,000 + 10,000 starting = 55,000
+        Transaction.objects.create(
+            user=self.user, kind='transfer', account=self.mpesa, to_account=self.sacco,
+            spent_category=s_sav, amount=Decimal('60000.00'), transaction_date=date(2026, 11, 1),
+        )
+        Transaction.objects.create(
+            user=self.user, kind='transfer', account=self.sacco, to_account=self.mpesa,
+            spent_category=s_sav, amount=Decimal('15000.00'), transaction_date=date(2026, 12, 5),
+            is_savings_reversal=True,
+        )
+
+        report = compute_financial_health_report(
+            self.user, months=3, goal_id=goal.id, reference_date=ref
+        )
+        g_data = report['target']['saved_goals'][0]
+        self.assertEqual(g_data['current_saved'], 55000.0)
+        self.assertEqual(g_data['remaining_amount'], 45000.0)
+        self.assertEqual(g_data['pace_status'], 'Ahead')
+        self.assertEqual(report['target']['goal_amount'], 45000.0)
+
     def test_deeper_behavioural_signals(self):
         ref = date(2026, 12, 30)
         # Income on Dec 1 (100,000)
