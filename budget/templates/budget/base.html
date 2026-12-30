@@ -83,37 +83,30 @@
         >&times;</button>
       </div>
 
-      <nav class="flex flex-col gap-1.5 flex-1">
-        {% for item in nav_tabs %}
-          <a
-            href="{% url item.url_name %}"
-            class="w-full text-left no-underline text-[0.95rem] px-5 py-2.5 rounded-full transition-all flex items-center {% if active_tab == item.id %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-[0_4px_12px_rgba(255,107,0,0.3)]{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
-          >
-            <span>{{ item.label }}</span>
-          </a>
-          {% if item.id == 'setup' %}
-            <a
-              href="{% url 'setup_whatsapp' %}"
-              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'whatsapp' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
-            >
-              <span class="text-xs">&#8627;</span>
-              <span>WhatsApp</span>
-            </a>
-            <a
-              href="{% url 'setup_email' %}"
-              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'email' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
-            >
-              <span class="text-xs">&#8627;</span>
-              <span>Email</span>
-            </a>
-            <a
-              href="{% url 'setup_telegram' %}"
-              class="w-full text-left no-underline text-[0.85rem] pl-9 pr-4 py-1.5 rounded-full transition-all flex items-center gap-2 {% if active_tab == 'setup' and setup_tab == 'telegram' %}bg-orange-500/15 text-[#ea580c] dark:text-[#ff6b00] font-semibold{% else %}text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
-            >
-              <span class="text-xs">&#8627;</span>
-              <span>Telegram</span>
-            </a>
-          {% endif %}
+      <nav class="flex flex-col gap-4 flex-1 overflow-y-auto">
+        {% for grp in nav_groups %}
+          <div class="flex flex-col gap-1">
+            <div class="px-3 pb-0.5 text-[0.68rem] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              {{ grp.title }}
+            </div>
+            {% for item in grp.items %}
+              {% if item.setup_tab %}
+                <a
+                  href="{% url item.url_name %}"
+                  class="w-full text-left no-underline text-[0.9rem] px-4 py-2 rounded-full transition-all flex items-center {% if active_tab == 'setup' and setup_tab == item.setup_tab %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-[0_4px_12px_rgba(255,107,0,0.3)]{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+                >
+                  <span>{{ item.label }}</span>
+                </a>
+              {% else %}
+                <a
+                  href="{% url item.url_name %}"
+                  class="w-full text-left no-underline text-[0.9rem] px-4 py-2 rounded-full transition-all flex items-center {% if active_tab == item.id %}bg-[#ea580c] dark:bg-[#ff6b00] text-white font-semibold shadow-[0_4px_12px_rgba(255,107,0,0.3)]{% else %}text-slate-600 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-slate-50{% endif %}"
+                >
+                  <span>{{ item.label }}</span>
+                </a>
+              {% endif %}
+            {% endfor %}
+          </div>
         {% endfor %}
       </nav>
 
@@ -129,7 +122,7 @@
 
         <div class="flex items-center justify-between gap-2">
           <div class="text-xs text-slate-400 dark:text-slate-500">
-            Budget Management v2.0
+            Budget Management v2.1
             {% if request.user.is_authenticated %}
               &bull; {{ request.user.username }}
             {% endif %}

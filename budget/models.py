@@ -743,3 +743,46 @@ class MpesaMessage(models.Model):
 
     def __str__(self):
         return f"MpesaMessage({self.mpesa_code or self.id}, {self.amount}, {self.status})"
+
+
+class SavingsGoal(models.Model):
+    """Persisted savings target with optional linked account for progress tracking."""
+    user = models.ForeignKey(U, on_delete=models.CASCADE, related_name='savings_goals')
+    name = models.CharField(max_length=100)
+    target_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    target_date = models.DateField()
+    account = models.ForeignKey(
+        Account, null=True, blank=True, related_name='savings_goals',
+        on_delete=models.SET_NULL,
+        help_text="Optional linked savings or pot account whose balance tracks progress"
+    )
+    starting_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0,
+        help_text="Manual saved amount if no account is linked"
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ('-is_active', 'target_date', 'id')
+
+    @property
+    def current_saved(self):
+        if self.account_id and self.account:
+            return max(0.0, float(self.account.balance))
+        return max(0.0, float(self.starting_amount or 0))
+
+    @property
+    def remaining_amount(self):
+        return max(0.0, float(self.target_amount) - self.current_saved)
+
+    @property
+    def progress_pct(self):
+        target = float(self.target_amount or 0)
+        if target <= 0:
+            return 100.0
+        return round(min(100.0, (self.current_saved / target) * 100.0), 1)
+
+    def __str__(self):
+        return f"{self.name} ({self.target_amount} by {self.target_date})"

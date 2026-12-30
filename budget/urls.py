@@ -17,9 +17,6 @@ urlpatterns = [
     path('categories/<str:tier>/<int:pk>/delete/', views.categories_delete, name='categories_delete'),
     path('categories/<str:tier>/<int:pk>/toggle/', views.categories_toggle, name='categories_toggle'),
 
-    # Dashboard
-    path('dashboard/', views.dashboard_view, name='dashboard'),
-
     # Transactions
     path('transactions/', views.transactions_view, name='transactions'),
     path('transactions/add/', views.transactions_add, name='transactions_add'),
@@ -75,8 +72,11 @@ urlpatterns = [
     path('revenue/sources/<int:pk>/delete/', views.revenue_source_delete, name='revenue_source_delete'),
     path('revenue/receive/', views.revenue_receive, name='revenue_receive'),
 
-    # Reports (Weekly Executive Summary)
+    # Reports (Weekly Executive Summary & Financial Health)
     path('reports/weekly/', views.weekly_report_view, name='weekly_report'),
+    path('reports/health/', views.financial_health_view, name='financial_health'),
+    path('reports/health/goals/save/', views.financial_health_goal_save, name='financial_health_goal_save'),
+    path('reports/health/goals/<int:pk>/delete/', views.financial_health_goal_delete, name='financial_health_goal_delete'),
     path('reports/weekly/send-whatsapp/', views.weekly_report_send_whatsapp, name='weekly_report_send_whatsapp'),
     path('reports/weekly/send-email/', views.weekly_report_send_email, name='weekly_report_send_email'),
     path('reports/weekly/send-telegram/', views.weekly_report_send_telegram, name='weekly_report_send_telegram'),

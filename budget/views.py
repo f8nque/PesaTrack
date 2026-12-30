@@ -63,25 +63,50 @@ from .whatsapp import (
     normalize_e164, send_whatsapp_message,
 )
 
-NAV_TABS = [
-    {'id': 'today', 'url_name': 'today', 'label': "Today's Spends"},
-    {'id': 'mpesa', 'url_name': 'mpesa_inbox', 'label': 'M-Pesa SMS'},
-    {'id': 'transactions', 'url_name': 'transactions', 'label': 'Transactions'},
-    {'id': 'revenue', 'url_name': 'revenue', 'label': 'Revenue & Inflow'},
-    {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
-    {'id': 'dashboard', 'url_name': 'dashboard', 'label': 'Dashboard'},
-    {'id': 'reports', 'url_name': 'weekly_report', 'label': 'Weekly Summary'},
-    {'id': 'accounts', 'url_name': 'accounts', 'label': 'Accounts'},
-    {'id': 'budget', 'url_name': 'budget', 'label': 'Budget Plan'},
-    {'id': 'debts', 'url_name': 'debts', 'label': 'Debts'},
-    {'id': 'creditors', 'url_name': 'creditors', 'label': 'Creditors'},
-    {'id': 'setup', 'url_name': 'setup', 'label': 'Setup'},
+NAV_GROUPS = [
+    {
+        'title': 'Daily',
+        'items': [
+            {'id': 'today', 'url_name': 'today', 'label': "Today's Spend"},
+            {'id': 'mpesa', 'url_name': 'mpesa_inbox', 'label': 'Mpesa SMS'},
+            {'id': 'transactions', 'url_name': 'transactions', 'label': 'Transaction'},
+        ],
+    },
+    {
+        'title': 'Accounts',
+        'items': [
+            {'id': 'budget', 'url_name': 'budget', 'label': 'Budget Plans'},
+            {'id': 'accounts', 'url_name': 'accounts', 'label': 'Accounts'},
+            {'id': 'revenue', 'url_name': 'revenue', 'label': 'Revenues & inflows'},
+            {'id': 'debts', 'url_name': 'debts', 'label': 'Debts'},
+            {'id': 'creditors', 'url_name': 'creditors', 'label': 'Creditors'},
+        ],
+    },
+    {
+        'title': 'Reports',
+        'items': [
+            {'id': 'reports', 'url_name': 'weekly_report', 'label': 'Weekly summary'},
+            {'id': 'health_report', 'url_name': 'financial_health', 'label': 'Financial Health'},
+        ],
+    },
+    {
+        'title': 'Setup',
+        'items': [
+            {'id': 'categories', 'url_name': 'categories', 'label': 'Categories'},
+            {'id': 'setup', 'setup_tab': 'whatsapp', 'url_name': 'setup_whatsapp', 'label': 'Whatsapp'},
+            {'id': 'setup', 'setup_tab': 'email', 'url_name': 'setup_email', 'label': 'Email'},
+            {'id': 'setup', 'setup_tab': 'telegram', 'url_name': 'setup_telegram', 'label': 'Telegram'},
+        ],
+    },
 ]
+
+NAV_TABS = [item for grp in NAV_GROUPS for item in grp['items']]
 
 
 def _base_context(active_tab):
     return {
         'nav_tabs': NAV_TABS,
+        'nav_groups': NAV_GROUPS,
         'active_tab': active_tab,
         'currency': getattr(settings, 'CURRENCY', 'KES'),
     }
@@ -695,21 +720,6 @@ def categories_toggle(request, tier, pk):
     state = 'activated' if obj.is_active else 'deactivated'
     messages.success(request, f'"{obj.name}" {state}.')
     return redirect(f"{reverse('categories')}?tab={tier}")
-
-
-# ---------------------------------------------------------------------------
-# Dashboard
-# ---------------------------------------------------------------------------
-
-@login_required
-def dashboard_view(request):
-    month_param = request.GET.get('month')
-    summary_data = compute_summary(request.user, month_param)
-    ctx = {
-        **_base_context('dashboard'),
-        's': summary_data,
-    }
-    return render(request, 'budget/dashboard.html', ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -3941,3 +3951,98 @@ def mpesa_delete(request, pk):
     msg.delete()
     messages.info(request, 'M-Pesa message deleted.')
     return _safe_redirect(request, 'mpesa_inbox')
+
+
+@login_required
+def financial_health_view(request):
+    from .health_report import compute_financial_health_report
+
+    months = request.GET.get('months', '3')
+    target_amount = request.GET.get('target_amount') or None
+    target_date = request.GET.get('target_date') or None
+    goal_id = request.GET.get('goal') or None
+
+    report = compute_financial_health_report(
+        request.user,
+        months=months,
+        target_amount=target_amount,
+        target_date=target_date,
+        goal_id=goal_id,
+    )
+    savings_accounts = Account.objects.filter(
+        user=request.user, is_archived=False
+    ).order_by('name')
+
+    ctx = _base_context('health_report')
+    ctx.update({
+        'report': report,
+        'selected_months': report['months'],
+        'target_amount_input': int(round(report['target']['goal_amount'])),
+        'target_date_input': report['target']['goal_date'].isoformat(),
+        'savings_accounts': savings_accounts,
+    })
+    return render(request, 'budget/health_report.html', ctx)
+
+
+@login_required
+@require_POST
+def financial_health_goal_save(request):
+    from datetime import date as _date
+    from decimal import Decimal, InvalidOperation
+    from .models import SavingsGoal
+
+    name = (request.POST.get('name') or '').strip()
+    raw_amount = (request.POST.get('target_amount') or '').strip()
+    raw_date = (request.POST.get('target_date') or '').strip()
+    raw_starting = (request.POST.get('starting_amount') or '0').strip()
+    account_id = request.POST.get('account_id') or None
+
+    if not name:
+        messages.error(request, 'Please enter a name for the savings goal.')
+        return redirect('financial_health')
+
+    try:
+        amount = Decimal(raw_amount)
+        if amount <= 0:
+            raise InvalidOperation()
+    except (InvalidOperation, ValueError):
+        messages.error(request, 'Target amount must be a positive number.')
+        return redirect('financial_health')
+
+    try:
+        t_date = _date.fromisoformat(raw_date)
+    except ValueError:
+        messages.error(request, 'Please provide a valid target date.')
+        return redirect('financial_health')
+
+    try:
+        starting = max(Decimal('0'), Decimal(raw_starting or '0'))
+    except (InvalidOperation, ValueError):
+        starting = Decimal('0')
+
+    account = None
+    if account_id:
+        account = Account.objects.filter(pk=account_id, user=request.user, is_archived=False).first()
+
+    goal = SavingsGoal.objects.create(
+        user=request.user,
+        name=name,
+        target_amount=amount,
+        target_date=t_date,
+        account=account,
+        starting_amount=starting,
+    )
+    messages.success(request, f'Saved savings goal "{goal.name}".')
+    return redirect(f"{reverse('financial_health')}?goal={goal.id}")
+
+
+@login_required
+@require_POST
+def financial_health_goal_delete(request, pk):
+    from .models import SavingsGoal
+
+    goal = get_object_or_404(SavingsGoal, pk=pk, user=request.user)
+    goal_name = goal.name
+    goal.delete()
+    messages.info(request, f'Deleted savings goal "{goal_name}".')
+    return redirect('financial_health')

@@ -1,0 +1,662 @@
+{% extends "budget/base.html" %}
+{% load budget_extras %}
+
+{% block title %}Financial Health & Forecast - Pesa Track{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- Header & Lookback Controls -->
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <h1 class="m-0 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Financial Health &amp; Forecast
+        </h1>
+        {% with st=report.trajectory.status %}
+          <span class="px-3 py-1 rounded-full text-xs font-semibold border
+            {% if st.tone == 'emerald' %}bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30
+            {% elif st.tone == 'amber' %}bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30
+            {% elif st.tone == 'red' %}bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30
+            {% else %}bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30{% endif %}">
+            {{ st.label }}
+          </span>
+        {% endwith %}
+      </div>
+      <p class="mt-1 mb-0 text-sm text-slate-600 dark:text-slate-400">
+        Based on <strong>{{ report.months }} months</strong> of ledger activity
+        ({{ report.window_start|date:"M j, Y" }} &ndash; {{ report.window_end|date:"M j, Y" }})
+      </p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <a href="?months=3&target_amount={{ target_amount_input }}&target_date={{ target_date_input }}"
+         class="inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold no-underline border transition-colors {% if selected_months == 3 %}bg-[#ea580c] dark:bg-[#ff6b00] text-white border-transparent{% else %}border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1c2736]{% endif %}">
+        3 Months
+      </a>
+      <a href="?months=6&target_amount={{ target_amount_input }}&target_date={{ target_date_input }}"
+         class="inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold no-underline border transition-colors {% if selected_months == 6 %}bg-[#ea580c] dark:bg-[#ff6b00] text-white border-transparent{% else %}border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1c2736]{% endif %}">
+        6 Months
+      </a>
+      <a href="?months=12&target_amount={{ target_amount_input }}&target_date={{ target_date_input }}"
+         class="inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold no-underline border transition-colors {% if selected_months == 12 %}bg-[#ea580c] dark:bg-[#ff6b00] text-white border-transparent{% else %}border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1c2736]{% endif %}">
+        12 Months
+      </a>
+    </div>
+  </div>
+
+  <!-- Data Completeness Banner -->
+  {% if report.data_quality.pending_mpesa_count > 0 or report.data_quality.categorized_pct < 90 %}
+    <div class="rounded-[12px] border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <strong>Data Completeness Notice:</strong>
+        {{ report.data_quality.categorized_pct }}% of expenses are categorized
+        {% if report.data_quality.pending_mpesa_count > 0 %}
+          &bull; <strong>{{ report.data_quality.pending_mpesa_count }}</strong> pending M-Pesa message(s) not yet posted.
+        {% endif %}
+      </div>
+      {% if report.data_quality.pending_mpesa_count > 0 %}
+        <a href="{% url 'mpesa_inbox' %}" class="font-semibold text-amber-900 dark:text-amber-200 underline">Review M-Pesa Inbox &rarr;</a>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  <!-- 1. Health Snapshot KPIs -->
+  <section class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Avg Monthly Income</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50">{{ report.snapshot.monthly_income|money }}</strong>
+    </div>
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Avg Monthly Outflow</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50">{{ report.snapshot.monthly_outflow|money }}</strong>
+    </div>
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Monthly Surplus / Burn</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold {% if report.snapshot.monthly_surplus >= 0 %}text-emerald-600 dark:text-emerald-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+        {% if report.snapshot.monthly_surplus >= 0 %}+{% endif %}{{ report.snapshot.monthly_surplus|money }}
+      </strong>
+    </div>
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Net Retention Rate</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold {% if report.snapshot.retention_rate_pct >= 15 %}text-emerald-600 dark:text-emerald-400{% elif report.snapshot.retention_rate_pct >= 0 %}text-amber-600 dark:text-amber-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+        {{ report.snapshot.retention_rate_pct }}%
+      </strong>
+    </div>
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Liquid + Savings</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50">{{ report.snapshot.liquid_balance|add:report.snapshot.savings_balance|money }}</strong>
+      <span class="block text-[0.7rem] text-slate-500 dark:text-slate-400">Liquid: {{ report.snapshot.liquid_balance|money }}</span>
+    </div>
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-4 shadow-sm">
+      <span class="block text-[0.7rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">Net Worth</span>
+      <strong class="mt-1 block text-base sm:text-lg font-bold {% if report.snapshot.net_worth >= 0 %}text-slate-900 dark:text-slate-50{% else %}text-red-600 dark:text-red-400{% endif %}">
+        {{ report.snapshot.net_worth|money }}
+      </strong>
+      <span class="block text-[0.7rem] text-slate-500 dark:text-slate-400">Debt: {{ report.snapshot.total_debt|money }}</span>
+    </div>
+  </section>
+
+  <!-- 2. Trajectory / "How Doomed Am I?" + 12-Month Forecast -->
+  <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Trajectory &amp; Runway</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">If you continue your current {{ report.months }}-month pace:</p>
+      </div>
+
+      {% if report.trajectory.monthly_burn > 0 %}
+        <div class="rounded-xl border border-red-500/35 bg-red-500/10 p-4 space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wide text-red-600 dark:text-red-400">Cash Burn Warning</div>
+          <div class="text-xl font-bold text-red-700 dark:text-red-300">
+            {% if report.trajectory.runway_months == 0 %}
+              Out of liquid cash now
+            {% else %}
+              {{ report.trajectory.runway_months }} months runway
+            {% endif %}
+          </div>
+          <p class="m-0 text-xs text-red-700/90 dark:text-red-300/90">
+            Burning <strong>{{ report.trajectory.monthly_burn|money }}/mo</strong>.
+            {% if report.trajectory.zero_cash_date %}
+              Projected zero-cash date: <strong>{{ report.trajectory.zero_cash_date|date:"M j, Y" }}</strong>.
+            {% endif %}
+          </p>
+        </div>
+      {% else %}
+        <div class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Sustainable Cashflow</div>
+          <div class="text-xl font-bold text-emerald-700 dark:text-emerald-300">
+            +{{ report.snapshot.monthly_surplus|money }} / mo
+          </div>
+          <p class="m-0 text-xs text-emerald-800/90 dark:text-emerald-300/90">
+            You are not burning runway.
+            {% if report.trajectory.runway_months %}
+              Liquid buffer covers <strong>{{ report.trajectory.runway_months }} months</strong> of spending.
+            {% endif %}
+          </p>
+        </div>
+      {% endif %}
+
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5 space-y-1">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold text-slate-600 dark:text-slate-300">Debt Trajectory</span>
+          <span class="font-bold {% if report.trajectory.debt_trend == 'Debt-Free' or report.trajectory.debt_trend == 'Shrinking' %}text-emerald-600 dark:text-emerald-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+            {{ report.trajectory.debt_trend }}
+          </span>
+        </div>
+        {% if report.snapshot.total_debt > 0 %}
+          <p class="m-0 text-xs text-slate-500 dark:text-slate-400">
+            Paying {{ report.snapshot.monthly_debt_payment|money }}/mo
+            (est. interest {{ report.trajectory.monthly_debt_interest|money }}/mo).
+            {% if report.trajectory.debt_free_date %}
+              Debt-free around <strong>{{ report.trajectory.debt_free_date|date:"M Y" }}</strong>.
+            {% else %}
+              Repayments do not yet outpace interest/balance.
+            {% endif %}
+          </p>
+        {% else %}
+          <p class="m-0 text-xs text-slate-500 dark:text-slate-400">No active debt balances.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="lg:col-span-2 rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">12-Month Deterministic Projection</h2>
+      <p class="mt-1 mb-4 text-xs text-slate-500 dark:text-slate-400">
+        Assumes current monthly income ({{ report.snapshot.monthly_income|money }}) and outflow ({{ report.snapshot.monthly_outflow|money }}) continue unchanged.
+      </p>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 dark:border-[#233144] text-xs uppercase text-slate-400 dark:text-slate-500">
+              <th class="py-2 pr-3 font-semibold">Horizon</th>
+              <th class="py-2 px-3 font-semibold">Projected Liquid</th>
+              <th class="py-2 px-3 font-semibold">Projected Debt</th>
+              <th class="py-2 pl-3 font-semibold">Projected Net Worth</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-[#1e2a3b]">
+            {% for pt in report.trajectory.projection_points %}
+              <tr>
+                <td class="py-2.5 pr-3 font-semibold text-slate-800 dark:text-slate-100">
+                  {{ pt.label }} <span class="text-xs font-normal text-slate-400">({{ pt.date }})</span>
+                </td>
+                <td class="py-2.5 px-3 font-medium {% if pt.liquid < 0 %}text-red-600 dark:text-red-400{% else %}text-slate-800 dark:text-slate-200{% endif %}">
+                  {{ pt.liquid|money }}
+                </td>
+                <td class="py-2.5 px-3 text-slate-700 dark:text-slate-300">{{ pt.debt|money }}</td>
+                <td class="py-2.5 pl-3 font-bold {% if pt.net_worth >= 0 %}text-emerald-600 dark:text-emerald-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+                  {{ pt.net_worth|money }}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Savings Target & What-If Simulator -->
+  <section class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-5">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Savings Target &amp; Gap Solver</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">
+          Set an additional savings target and date to see whether you need more revenue or lower spending.
+        </p>
+      </div>
+      <form method="get" class="m-0 flex flex-wrap items-end gap-2.5">
+        <input type="hidden" name="months" value="{{ selected_months }}" />
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Amount ({{ report.currency }})</label>
+          <input type="number" step="100" min="0" name="target_amount" value="{{ target_amount_input }}"
+                 class="w-36 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-sm outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Date</label>
+          <input type="date" name="target_date" value="{{ target_date_input }}"
+                 class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-sm outline-none focus:border-orange-500" />
+        </div>
+        <button type="submit"
+                class="rounded-full border-0 bg-[#ea580c] hover:bg-[#c2410c] dark:bg-[#ff6b00] dark:hover:bg-[#fa5a15] px-4 py-2 text-xs font-semibold text-white cursor-pointer transition-colors">
+          Recalculate
+        </button>
+      </form>
+    </div>
+
+    <!-- Saved Savings Goals -->
+    <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50/70 dark:bg-[#0f1622]/70 p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">Saved Savings Goals</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400">Click a goal to load its remaining gap into the solver</span>
+      </div>
+
+      {% if report.target.saved_goals %}
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {% for g in report.target.saved_goals %}
+            <div class="rounded-xl border p-3.5 bg-white dark:bg-[#16202c] space-y-2 {% if g.is_selected %}border-orange-500 ring-1 ring-orange-500/40{% else %}border-slate-200 dark:border-[#233144]{% endif %}">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="text-sm font-bold text-slate-900 dark:text-slate-50">{{ g.name }}</div>
+                  <div class="text-[0.72rem] text-slate-500 dark:text-slate-400">
+                    Target {{ g.target_amount|money }} by {{ g.target_date|date:"M j, Y" }}
+                    {% if g.account_name %}&bull; {{ g.account_name }}{% endif %}
+                  </div>
+                </div>
+                <form method="post" action="{% url 'financial_health_goal_delete' g.id %}" class="m-0">
+                  {% csrf_token %}
+                  <button type="submit" title="Delete goal" class="bg-transparent border-0 text-xs text-slate-400 hover:text-red-500 cursor-pointer">&times;</button>
+                </form>
+              </div>
+              <div class="w-full h-2 rounded-full bg-slate-100 dark:bg-[#0f1622] overflow-hidden">
+                <div class="h-full rounded-full bg-emerald-500" style="width: {{ g.progress_pct }}%"></div>
+              </div>
+              <div class="flex items-center justify-between text-[0.72rem]">
+                <span class="text-slate-600 dark:text-slate-300">{{ g.current_saved|money }} saved ({{ g.progress_pct }}%)</span>
+                <a href="?months={{ selected_months }}&goal={{ g.id }}" class="font-semibold text-[#ea580c] dark:text-[#ff6b00] no-underline hover:underline">
+                  {% if g.is_selected %}Active in Solver{% else %}Analyze &rarr;{% endif %}
+                </a>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <form method="post" action="{% url 'financial_health_goal_save' %}" class="m-0 pt-2 border-t border-slate-200 dark:border-[#233144] flex flex-wrap items-end gap-2.5">
+        {% csrf_token %}
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">New Goal Name</label>
+          <input type="text" name="name" placeholder="e.g. Emergency Fund" required
+                 class="w-40 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target ({{ report.currency }})</label>
+          <input type="number" step="100" min="1" name="target_amount" value="{{ target_amount_input }}" required
+                 class="w-32 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Target Date</label>
+          <input type="date" name="target_date" value="{{ target_date_input }}" required
+                 class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Linked Account (Opt.)</label>
+          <select name="account_id"
+                  class="px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500">
+            <option value="">Manual / None</option>
+            {% for acc in savings_accounts %}
+              <option value="{{ acc.id }}">{{ acc.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="block text-[0.7rem] font-semibold uppercase text-slate-500 dark:text-slate-400 mb-1">Saved Already</label>
+          <input type="number" step="100" min="0" name="starting_amount" value="0"
+                 class="w-28 px-3 py-1.5 rounded-[10px] border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#0f1622] text-slate-900 dark:text-slate-50 text-xs outline-none focus:border-orange-500" />
+        </div>
+        <button type="submit"
+                class="rounded-full border border-slate-300 dark:border-[#26354a] bg-white dark:bg-[#16202c] hover:border-orange-500 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition-colors">
+          + Save Goal
+        </button>
+      </form>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+        <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Required / Month</span>
+        <strong class="mt-1 block text-base font-bold text-slate-900 dark:text-slate-50">{{ report.target.required_monthly_savings|money }}</strong>
+        <span class="text-xs text-slate-500">Over {{ report.target.months_to_goal }} months</span>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+        <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Monthly Gap</span>
+        <strong class="mt-1 block text-base font-bold {% if report.target.is_on_track %}text-emerald-600 dark:text-emerald-400{% else %}text-amber-600 dark:text-amber-400{% endif %}">
+          {% if report.target.is_on_track %}On Track (0.00){% else %}{{ report.target.monthly_gap|money }}{% endif %}
+        </strong>
+        <span class="text-xs text-slate-500">
+          {% if report.target.months_at_current_pace %}
+            At current pace: {{ report.target.months_at_current_pace }} mo
+          {% else %}
+            Unreachable at current burn
+          {% endif %}
+        </span>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+        <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Lever 1: More Revenue</span>
+        <strong class="mt-1 block text-base font-bold text-sky-600 dark:text-sky-400">
+          +{{ report.target.extra_revenue_needed|money }}/mo
+        </strong>
+        <span class="text-xs text-slate-500">
+          {% if report.target.extra_revenue_pct is not None %}+{{ report.target.extra_revenue_pct }}% income boost{% else %}Add income sources{% endif %}
+        </span>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3.5">
+        <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Lever 2: Cut Spending</span>
+        <strong class="mt-1 block text-base font-bold text-orange-600 dark:text-[#ff6b00]">
+          -{{ report.target.spending_cut_needed|money }}/mo
+        </strong>
+        <span class="text-xs text-slate-500">
+          {% if report.target.spending_cut_pct is not None %}-{{ report.target.spending_cut_pct }}% outflow cut{% else %}Reduce expenses{% endif %}
+        </span>
+      </div>
+    </div>
+
+    {% if report.target.cut_suggestions %}
+      <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50/70 dark:bg-[#0f1622]/70 p-4">
+        <div class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">Concrete Cut Opportunities from Your Ledger</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {% for s in report.target.cut_suggestions %}
+            <div class="rounded-lg border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-3">
+              <div class="text-xs font-semibold text-slate-800 dark:text-slate-100">{{ s.label }}</div>
+              <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Save {{ s.potential_monthly|money }}/mo</div>
+              <div class="text-[0.72rem] text-slate-500 dark:text-slate-400 mt-0.5">{{ s.detail }}</div>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
+
+    <!-- Live What-If Simulator -->
+    <div class="rounded-xl border border-orange-500/30 bg-orange-500/5 p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-bold uppercase tracking-wide text-[#ea580c] dark:text-[#ff6b00]">What-If Simulator (Live)</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400">Adjust sliders to test combining revenue + spending changes</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <span>Extra Monthly Revenue</span>
+            <strong id="sim-rev-val">{{ report.currency }} 0</strong>
+          </label>
+          <input id="sim-rev" type="range" min="0" max="100000" step="1000" value="0" class="w-full accent-orange-500" />
+        </div>
+        <div>
+          <label class="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <span>Cut Monthly Outflow (%)</span>
+            <strong id="sim-cut-val">0%</strong>
+          </label>
+          <input id="sim-cut" type="range" min="0" max="50" step="1" value="0" class="w-full accent-orange-500" />
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-6 pt-1 text-xs sm:text-sm">
+        <div>Simulated Surplus: <strong id="sim-surplus" class="text-slate-900 dark:text-slate-50"></strong></div>
+        <div>Time to Hit {{ report.target.goal_amount|money }}: <strong id="sim-months" class="text-slate-900 dark:text-slate-50"></strong></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Financial Behaviour Breakdown -->
+  <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <!-- Needs / Wants / Savings Split -->
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Needs / Wants / Savings Behaviour</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">Share of your income across category types (50/30/20 benchmark).</p>
+      </div>
+      <div class="space-y-3">
+        {% for row in report.behaviour.split %}
+          <div>
+            <div class="flex items-center justify-between text-xs mb-1">
+              <span class="font-semibold text-slate-800 dark:text-slate-100">{{ row.label }} <span class="font-normal text-slate-400">({{ row.target_hint }})</span></span>
+              <span class="font-semibold text-slate-700 dark:text-slate-200">{{ row.pct_of_income }}% &bull; {{ row.monthly_avg|money }}/mo</span>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-slate-100 dark:bg-[#0f1622] overflow-hidden">
+              <div class="h-full rounded-full {{ row.bar_class }}" style="width: {% if row.pct_of_income > 100 %}100{% else %}{{ row.pct_of_income }}{% endif %}%"></div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+      <div class="pt-2 border-t border-slate-100 dark:border-[#1e2a3b] flex flex-wrap justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+        <span>Transaction Fee Drag: <strong>{{ report.behaviour.total_fees|money }}</strong> ({{ report.behaviour.fee_pct_of_spend }}% of outflow)</span>
+        <span>Income Stability: <strong>{{ report.behaviour.income_stability }}</strong></span>
+      </div>
+    </div>
+
+    <!-- Day-of-Week Spending Pattern -->
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Day-of-Week Spending</h2>
+          <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">
+            Peak spend day: <strong>{{ report.behaviour.peak_day }}</strong> &bull; Weekend share: <strong>{{ report.behaviour.weekend_share_pct }}%</strong>
+          </p>
+        </div>
+      </div>
+      <div class="space-y-2">
+        {% for d in report.behaviour.weekday_rows %}
+          <div class="flex items-center gap-3 text-xs">
+            <span class="w-8 font-semibold text-slate-600 dark:text-slate-300">{{ d.day }}</span>
+            <div class="flex-1 h-3 rounded-full bg-slate-100 dark:bg-[#0f1622] overflow-hidden">
+              <div class="h-full rounded-full bg-[#ea580c] dark:bg-[#ff6b00]" style="width: {{ d.pct_of_max }}%"></div>
+            </div>
+            <span class="w-28 text-right font-medium text-slate-700 dark:text-slate-200">{{ d.total|money }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <!-- 4b. Deeper Behavioural Signals: Time-of-Day, Payday-to-Broke, Spikes & Leaks -->
+  <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <!-- Time-of-Day Spending -->
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Time-of-Day Habits</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">
+          {% if report.behaviour.time_of_day.peak_window %}
+            Peak window: <strong>{{ report.behaviour.time_of_day.peak_window }}</strong>
+            ({{ report.behaviour.time_of_day.timed_pct_of_expenses }}% of expenses timed)
+          {% else %}
+            No payment timestamps recorded in this window.
+          {% endif %}
+        </p>
+      </div>
+      <div class="space-y-2.5">
+        {% for row in report.behaviour.time_of_day.rows %}
+          <div>
+            <div class="flex justify-between text-xs mb-1">
+              <span class="font-medium text-slate-700 dark:text-slate-300">{{ row.label }}</span>
+              <span class="font-semibold text-slate-800 dark:text-slate-100">{{ row.pct }}% &bull; {{ row.amount|money }}</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-100 dark:bg-[#0f1622] overflow-hidden">
+              <div class="h-full rounded-full bg-sky-500" style="width: {{ row.pct }}%"></div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- Payday-to-Broke Velocity -->
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Post-Inflow Drawdown</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">
+          How fast money leaves after income lands
+          ({{ report.behaviour.post_inflow_drawdown.inflows_analyzed }} inflow{{ report.behaviour.post_inflow_drawdown.inflows_analyzed|pluralize }} analyzed).
+        </p>
+      </div>
+      <div class="grid grid-cols-3 gap-2.5 pt-1">
+        <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3 text-center">
+          <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Within 3d</span>
+          <strong class="mt-1 block text-base font-bold text-slate-900 dark:text-slate-50">
+            {% if report.behaviour.post_inflow_drawdown.pct_3d is not None %}{{ report.behaviour.post_inflow_drawdown.pct_3d }}%{% else %}&mdash;{% endif %}
+          </strong>
+        </div>
+        <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3 text-center">
+          <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Within 7d</span>
+          <strong class="mt-1 block text-base font-bold {% if report.behaviour.post_inflow_drawdown.pct_7d and report.behaviour.post_inflow_drawdown.pct_7d >= 60 %}text-amber-600 dark:text-amber-400{% else %}text-slate-900 dark:text-slate-50{% endif %}">
+            {% if report.behaviour.post_inflow_drawdown.pct_7d is not None %}{{ report.behaviour.post_inflow_drawdown.pct_7d }}%{% else %}&mdash;{% endif %}
+          </strong>
+        </div>
+        <div class="rounded-xl border border-slate-200 dark:border-[#233144] bg-slate-50 dark:bg-[#0f1622] p-3 text-center">
+          <span class="block text-[0.7rem] font-semibold uppercase text-slate-400">Within 14d</span>
+          <strong class="mt-1 block text-base font-bold {% if report.behaviour.post_inflow_drawdown.pct_14d and report.behaviour.post_inflow_drawdown.pct_14d >= 85 %}text-red-600 dark:text-red-400{% else %}text-slate-900 dark:text-slate-50{% endif %}">
+            {% if report.behaviour.post_inflow_drawdown.pct_14d is not None %}{{ report.behaviour.post_inflow_drawdown.pct_14d }}%{% else %}&mdash;{% endif %}
+          </strong>
+        </div>
+      </div>
+      <p class="m-0 text-xs text-slate-500 dark:text-slate-400">
+        High 3–7 day drawdown usually signals fixed bills hitting at once or immediate post-payday impulse spending.
+      </p>
+    </div>
+
+    <!-- One-Off Spikes vs Recurring Leaks -->
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <div>
+        <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Spikes &amp; Recurring Leaks</h2>
+        <p class="mt-1 mb-0 text-xs text-slate-500 dark:text-slate-400">
+          Normalized surplus (excl. one-off spikes):
+          <strong class="{% if report.behaviour.spikes_and_leaks.normalized_monthly_surplus >= 0 %}text-emerald-600 dark:text-emerald-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+            {{ report.behaviour.spikes_and_leaks.normalized_monthly_surplus|money }}/mo
+          </strong>
+        </p>
+      </div>
+
+      {% if report.behaviour.spikes_and_leaks.one_off_spikes %}
+        <div>
+          <div class="text-[0.7rem] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400 mb-1">One-Off Spikes</div>
+          <ul class="m-0 pl-4 space-y-0.5 text-xs text-slate-700 dark:text-slate-300">
+            {% for sp in report.behaviour.spikes_and_leaks.one_off_spikes|slice:":3" %}
+              <li><strong>{{ sp.category }}</strong> ({{ sp.date }}): {{ sp.amount|money }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      {% if report.behaviour.spikes_and_leaks.recurring_leaks %}
+        <div>
+          <div class="text-[0.7rem] font-semibold uppercase tracking-wide text-orange-600 dark:text-[#ff6b00] mb-1">Frequent Small Leaks</div>
+          <ul class="m-0 pl-4 space-y-0.5 text-xs text-slate-700 dark:text-slate-300">
+            {% for lk in report.behaviour.spikes_and_leaks.recurring_leaks|slice:":3" %}
+              <li><strong>{{ lk.name }}</strong> ({{ lk.count }}x, avg {{ lk.avg_tx|money }}): {{ lk.monthly_avg|money }}/mo</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      {% if not report.behaviour.spikes_and_leaks.one_off_spikes and not report.behaviour.spikes_and_leaks.recurring_leaks %}
+        <p class="m-0 text-xs text-slate-500 dark:text-slate-400">No major outliers or high-frequency small leaks detected yet.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <!-- 5. Top Categories & Monthly Cashflow Trend -->
+  <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Top Spending Categories</h2>
+      {% if report.behaviour.top_categories %}
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 dark:border-[#233144] text-slate-400 uppercase text-[0.7rem]">
+                <th class="py-2 pr-2">Category</th>
+                <th class="py-2 px-2">Type</th>
+                <th class="py-2 px-2">Monthly Avg</th>
+                <th class="py-2 pl-2 text-right">Share</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-[#1e2a3b]">
+              {% for c in report.behaviour.top_categories %}
+                <tr>
+                  <td class="py-2 pr-2 font-semibold text-slate-800 dark:text-slate-100">{{ c.name }}</td>
+                  <td class="py-2 px-2 capitalize text-slate-500 dark:text-slate-400">{{ c.type }}</td>
+                  <td class="py-2 px-2 text-slate-700 dark:text-slate-200">{{ c.monthly_avg|money }}</td>
+                  <td class="py-2 pl-2 text-right font-medium text-slate-700 dark:text-slate-200">{{ c.share_pct }}%</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="m-0 text-sm text-slate-500 dark:text-slate-400">No expenses recorded in this window.</p>
+      {% endif %}
+
+      {% if report.behaviour.over_budget_items %}
+        <div class="pt-3 border-t border-slate-100 dark:border-[#1e2a3b]">
+          <div class="text-xs font-semibold uppercase tracking-wide text-red-600 dark:text-red-400 mb-1.5">
+            Over-Budget in {{ report.behaviour.recent_budget_name }}
+          </div>
+          <ul class="m-0 pl-4 space-y-1 text-xs text-slate-700 dark:text-slate-300">
+            {% for ob in report.behaviour.over_budget_items|slice:":4" %}
+              <li><strong>{{ ob.category }}</strong>: {{ ob.actual|money }} vs {{ ob.planned|money }} (+{{ ob.over_by|money }})</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="rounded-[14px] border border-slate-200 dark:border-[#233144] bg-white dark:bg-[#16202c] p-5 shadow-sm space-y-3">
+      <h2 class="m-0 text-lg font-bold text-slate-900 dark:text-slate-50">Monthly Cashflow Trend</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 dark:border-[#233144] text-slate-400 uppercase text-[0.7rem]">
+              <th class="py-2 pr-2">Month</th>
+              <th class="py-2 px-2">Income</th>
+              <th class="py-2 px-2">Outflow</th>
+              <th class="py-2 pl-2 text-right">Net</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-[#1e2a3b]">
+            {% for b in report.behaviour.month_buckets %}
+              <tr>
+                <td class="py-2 pr-2 font-semibold text-slate-800 dark:text-slate-100">{{ b.label }}</td>
+                <td class="py-2 px-2 text-slate-700 dark:text-slate-200">{{ b.income|money }}</td>
+                <td class="py-2 px-2 text-slate-700 dark:text-slate-200">{{ b.outflow|money }}</td>
+                <td class="py-2 pl-2 text-right font-bold {% if b.net >= 0 %}text-emerald-600 dark:text-emerald-400{% else %}text-red-600 dark:text-red-400{% endif %}">
+                  {% if b.net >= 0 %}+{% endif %}{{ b.net|money }}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var currency = "{{ report.currency|escapejs }}";
+  var baseIncome = {{ report.snapshot.monthly_income|default:0 }};
+  var baseOutflow = {{ report.snapshot.monthly_outflow|default:0 }};
+  var goalAmount = {{ report.target.goal_amount|default:0 }};
+
+  var revSlider = document.getElementById('sim-rev');
+  var cutSlider = document.getElementById('sim-cut');
+  if (!revSlider || !cutSlider) return;
+
+  function fmt(num) {
+    var sign = num < 0 ? '-' : (num > 0 ? '+' : '');
+    return sign + currency + ' ' + Math.abs(num).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function updateSim() {
+    var extraRev = parseFloat(revSlider.value || 0);
+    var cutPct = parseFloat(cutSlider.value || 0);
+    document.getElementById('sim-rev-val').textContent = currency + ' ' + extraRev.toLocaleString();
+    document.getElementById('sim-cut-val').textContent = cutPct + '%';
+
+    var newOutflow = baseOutflow * (1 - cutPct / 100);
+    var newSurplus = (baseIncome + extraRev) - newOutflow;
+
+    var surplusEl = document.getElementById('sim-surplus');
+    surplusEl.textContent = fmt(newSurplus) + '/mo';
+    surplusEl.className = newSurplus >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-red-600 dark:text-red-400 font-bold';
+
+    var monthsEl = document.getElementById('sim-months');
+    if (goalAmount <= 0) {
+      monthsEl.textContent = '0 mo';
+    } else if (newSurplus > 0) {
+      monthsEl.textContent = (goalAmount / newSurplus).toFixed(1) + ' months';
+    } else {
+      monthsEl.textContent = 'Never (still burning cash)';
+    }
+  }
+
+  revSlider.addEventListener('input', updateSim);
+  cutSlider.addEventListener('input', updateSim);
+  updateSim();
+})();
+</script>
+{% endblock %}
