@@ -2951,6 +2951,42 @@ class MpesaSmsWorkflowTests(TestCase):
         self.assertEqual(p2['paybill_account'], '14223344556')
         self.assertEqual(p2['payment_time'], dt_time(9, 5))
 
+    def test_parse_mpesa_jumbe_till_sms(self):
+        from datetime import time as dt_time
+        from .mpesa import build_feature_text, parse_mpesa_sms
+
+        jumbe_sms = (
+            "UL9JT5DF6B Confirmed.\n"
+            "You sent: Ksh40.00.\n"
+            "Paid to: Philip Mburu Kibugi\n"
+            "TILL: 770987.\n"
+            "Your JumbeID: FM_04.\n"
+            "Date: 2026-12-09 at 18:23:25."
+        )
+        p = parse_mpesa_sms(jumbe_sms)
+        self.assertEqual(p['mpesa_code'], 'UL9JT5DF6B')
+        self.assertEqual(p['tx_type'], 'Lipa na M-Pesa')
+        self.assertEqual(p['amount'], Decimal('40.00'))
+        self.assertEqual(p['tx_cost'], Decimal('0.00'))
+        self.assertEqual(p['entity'], 'PHILIP MBURU KIBUGI')
+        self.assertEqual(p['paybill_account'], '770987')
+        self.assertEqual(p['transaction_date'], date(2026, 12, 9))
+        self.assertEqual(p['payment_time'], dt_time(18, 23, 25))
+        self.assertEqual(
+            build_feature_text(p),
+            'type_Lipa_na_M-Pesa entity_PHILIP_MBURU_KIBUGI acc_770987 amt_tiny',
+        )
+
+        # Collapsed single-line variant
+        jumbe_single_line = " ".join(jumbe_sms.splitlines())
+        p_single = parse_mpesa_sms(jumbe_single_line)
+        self.assertEqual(p_single['mpesa_code'], 'UL9JT5DF6B')
+        self.assertEqual(p_single['tx_type'], 'Lipa na M-Pesa')
+        self.assertEqual(p_single['entity'], 'PHILIP MBURU KIBUGI')
+        self.assertEqual(p_single['paybill_account'], '770987')
+        self.assertEqual(p_single['transaction_date'], date(2026, 12, 9))
+        self.assertEqual(p_single['payment_time'], dt_time(18, 23, 25))
+
     def test_api_ingest_token_auth_batch_and_deduplication(self):
         from .models import MpesaMessage
         from .mpesa import get_or_create_mpesa_config

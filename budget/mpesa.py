@@ -26,8 +26,17 @@ def get_or_create_mpesa_config(user):
 
 
 def _parse_sms_date(raw_date: str):
-    """Parse DD/MM/YY or DD/MM/YYYY from M-Pesa SMS into datetime.date."""
-    parts = raw_date.strip().split('/')
+    """Parse DD/MM/YY, DD/MM/YYYY, or YYYY-MM-DD from M-Pesa SMS into datetime.date."""
+    cleaned = raw_date.strip()
+    if '-' in cleaned:
+        parts = cleaned.split('-')
+        if len(parts) == 3:
+            try:
+                year, month, day = int(parts[0]), int(parts[1]), int(parts[2])
+                return datetime.date(year, month, day)
+            except ValueError:
+                return timezone.localdate()
+    parts = cleaned.split('/')
     if len(parts) != 3:
         return timezone.localdate()
     try:
@@ -40,9 +49,9 @@ def _parse_sms_date(raw_date: str):
 
 
 def _parse_sms_time(raw_time: str):
-    """Parse '12:34 PM', '9:05 AM', or '14:22' from M-Pesa SMS into datetime.time."""
+    """Parse '12:34 PM', '9:05 AM', '14:22', or '18:23:25' from M-Pesa SMS into datetime.time."""
     cleaned = re.sub(r'\s+', ' ', raw_time.strip().upper())
-    for fmt in ('%I:%M %p', '%I:%M%p', '%H:%M'):
+    for fmt in ('%I:%M %p', '%I:%M%p', '%I:%M:%S %p', '%I:%M:%S%p', '%H:%M:%S', '%H:%M'):
         try:
             return datetime.datetime.strptime(cleaned, fmt).time()
         except ValueError:
@@ -64,7 +73,7 @@ def parse_mpesa_sms(sms: str) -> dict:
         tx_type = 'Paybill'
     elif 'sent to' in lower and 'for account' in lower:
         tx_type = 'Paybill'
-    elif 'paid to' in lower:
+    elif 'paid to' in lower or 'till:' in lower:
         tx_type = 'Lipa na M-Pesa'
     elif 'bought' in lower and 'airtime' in lower:
         tx_type = 'Airtime'
@@ -90,9 +99,15 @@ def parse_mpesa_sms(sms: str) -> dict:
     )
     tx_cost = Decimal(cost_match.group(1).replace(',', '')) if cost_match else Decimal('0.00')
 
-    # Account number (crucial for distinguishing Paybill payments like RENT vs ELECTRICITY)
+    # Account number or Till number (crucial for distinguishing Paybill/Till payments)
     acc_match = re.search(r'for account\s+([A-Za-z0-9\-\s]+?)\s+on\s+\d', text, re.IGNORECASE)
-    paybill_account = acc_match.group(1).strip().upper() if acc_match else ''
+    till_match = re.search(r'\bTILL:\s*([A-Za-z0-9\-]+)', text, re.IGNORECASE)
+    if acc_match:
+        paybill_account = acc_match.group(1).strip().upper()
+    elif till_match:
+        paybill_account = till_match.group(1).strip().upper()
+    else:
+        paybill_account = ''
 
     # Counterparty (merchant / person / paybill / agent)
     entity = 'UNKNOWN'
@@ -109,19 +124,32 @@ def parse_mpesa_sms(sms: str) -> dict:
         if agent_match:
             entity = agent_match.group(1).strip().upper()
     else:
-        entity_match = re.search(
-            r'(?:paid to|sent to|from)\s+([A-Za-z0-9\s\.\-\&]+?)(?:\s+on\s+\d|\s+for account|\.)',
+        jumbe_entity_match = re.search(
+            r'Paid\s+to:\s*([A-Za-z0-9\s\.\-\&]+?)(?=\s*(?:\r?\n|TILL:|PAYBILL:|Your\s+JumbeID:|Date:|$))',
             text,
             re.IGNORECASE,
         )
-        if entity_match:
-            entity = entity_match.group(1).strip().upper()
+        if jumbe_entity_match:
+            entity = re.sub(r'\s+', ' ', jumbe_entity_match.group(1)).strip(' .').upper()
+        else:
+            entity_match = re.search(
+                r'(?:paid to|sent to|from)\s+([A-Za-z0-9\s\.\-\&]+?)(?:\s+on\s+\d|\s+for account|\.)',
+                text,
+                re.IGNORECASE,
+            )
+            if entity_match:
+                entity = entity_match.group(1).strip().upper()
 
     # Date & M-Pesa Payment Time
-    date_match = re.search(r'\bon\s+(\d{1,2}/\d{1,2}/\d{2,4})', text, re.IGNORECASE)
-    tx_date = _parse_sms_date(date_match.group(1)) if date_match else timezone.localdate()
+    date_match = re.search(
+        r'(?:\bon\s+(\d{1,2}/\d{1,2}/\d{2,4})|\bDate:\s*(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}))',
+        text,
+        re.IGNORECASE,
+    )
+    raw_date = (date_match.group(1) or date_match.group(2)) if date_match else ''
+    tx_date = _parse_sms_date(raw_date) if raw_date else timezone.localdate()
 
-    time_match = re.search(r'\bat\s+(\d{1,2}:\d{2}(?:\s*[AP]M)?)', text, re.IGNORECASE)
+    time_match = re.search(r'\bat\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)', text, re.IGNORECASE)
     payment_time = _parse_sms_time(time_match.group(1)) if time_match else None
 
     return {
